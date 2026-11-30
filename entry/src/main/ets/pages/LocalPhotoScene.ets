@@ -7,7 +7,7 @@ import { LocalAnimeWallpaper } from './LocalAnimeWallpaper';
 import {
   animeArtworkScore, ANIME_THRESHOLD, captionLength, fitsWallpaper, fitsWallpaperSize, hasReactionEvidence, hasSoftEdges,
   looksLikeAnimeCollage, looksLikeHandwrittenNotes, looksLikeReaction, looksLikeSceneMeme, looksLikeSquareSticker,
-  wallpaperThreshold
+  matchesAnimeWallpaper, photographicScene, wallpaperThreshold
 } from './WallpaperRules';
 
 const MODEL_RESOURCE = 'photosort_model/mobilenetv2.ms';
@@ -56,25 +56,34 @@ export class SceneMatch {
 
 export class LocalPhotoScene {
   private loadingModel?: Promise<mindSporeLite.Model>;
-  private readonly landscape: boolean;
+  private readonly landscapeCategory: string;
   private readonly animeCategory: string;
   private readonly naturalWallpaperCategory: string;
+  private readonly portraitWallpaperCategory: string;
   private readonly reactionCategory: string;
   private readonly knowledge: boolean;
   private readonly anime = new LocalAnimeWallpaper();
   private animeUnavailable: boolean = false;
 
   constructor(rules: CategoryRule[]) {
-    this.landscape = rules.some(rule => rule.useDefaults && rule.description.length === 0 && rule.name === '风景');
-    this.animeCategory = wallpaperCategory(rules, true);
-    this.naturalWallpaperCategory = wallpaperCategory(rules, false);
+    this.landscapeCategory = rules.find(rule => rule.useDefaults &&
+      /^(风景|自然风景|自然景观|山水|风光)$/.test(rule.name))?.name ?? '';
+    this.animeCategory = wallpaperCategory(rules, 'anime');
+    this.naturalWallpaperCategory = wallpaperCategory(rules, 'landscape', this.landscapeCategory.length === 0);
+    this.portraitWallpaperCategory = wallpaperCategory(rules, 'portrait');
     this.reactionCategory = rules.find(rule => rule.useDefaults && /^(表情包|聊天表情|梗图)$/.test(rule.name))?.name ?? '';
     this.knowledge = rules.some(rule => rule.useDefaults && rule.name === '知识');
   }
 
   shouldAnalyze(textLength: number): boolean {
     return (this.knowledge && textLength <= 160) || (this.reactionCategory.length > 0 && textLength <= 260) ||
-      (this.landscape && textLength <= 45) || (this.animeCategory.length > 0 && textLength <= 55);
+      (this.landscapeCategory.length > 0 && textLength <= 45) ||
+      (this.hasWallpaperCategory() && textLength <= 55);
+  }
+
+  hasWallpaperCategory(): boolean {
+    return this.animeCategory.length > 0 || this.naturalWallpaperCategory.length > 0 ||
+      this.portraitWallpaperCategory.length > 0;
   }
 
   async classify(context: common.UIAbilityContext, uri: string, text: string, screenshot: boolean): Promise<SceneMatch> {
@@ -89,11 +98,11 @@ export class LocalPhotoScene {
         return new SceneMatch('知识', '检测到裁切后的数学公式');
       }
       const wallpaperSize = !screenshot && fitsWallpaperSize(size.width, size.height);
-      const fits = wallpaperSize && this.animeCategory.length > 0 && fitsWallpaper(size.width, size.height, textLength);
-      const collage = wallpaperSize && this.animeCategory.length > 0 && size.width < size.height &&
-        textLength >= 14 && textLength <= 55;
+      const fits = wallpaperSize && this.hasWallpaperCategory() && fitsWallpaper(size.width, size.height, textLength);
+      const collage = wallpaperSize && this.animeCategory.length > 0 && textLength >= 14 && textLength <= 55;
       const tryReaction = this.reactionCategory.length > 0 || (this.animeCategory.length > 0 && wallpaperSize);
-      if (!fits && !tryReaction && !this.landscape && !this.knowledge) {
+      const tryLandscape = this.landscapeCategory.length > 0 && textLength <= 13 && !screenshot;
+      if (!fits && !tryReaction && !tryLandscape && !this.knowledge) {
         return new SceneMatch(REVIEW_CATEGORY, screenshot ? '截图不归入壁纸' : this.wallpaperHint(size.width, size.height, 0, false));
       }
       const edge = Math.min(size.width, size.height);
@@ -114,7 +123,7 @@ export class LocalPhotoScene {
       await pixels.readPixelsToBuffer(rgba.buffer);
       let animeScore = 0;
       let cutoff = wallpaperThreshold(size.width, size.height);
-      if ((fits || tryReaction || this.knowledge) && !this.animeUnavailable) {
+      if ((fits || tryReaction || tryLandscape || this.knowledge) && !this.animeUnavailable) {
         try {
           const scores = await this.anime.rank(context, rgba);
           animeScore = animeArtworkScore(scores);
@@ -122,19 +131,21 @@ export class LocalPhotoScene {
             return new SceneMatch('知识', '画面有手写知识笔记线索');
           }
           const soft = hasSoftEdges(rgba, MODEL_SIZE);
-          cutoff += soft ? 0.06 : 0;
-          const match = this.matchArtwork(scores, rgba, size, textLength, wallpaperSize, soft, fits, cutoff, tryReaction);
+          cutoff += soft ? 0.04 : 0;
+          const match = this.matchArtwork(scores, rgba, size, textLength, wallpaperSize, soft, fits, cutoff, tryReaction,
+            tryLandscape);
           if (match !== undefined) {
             return match;
           }
           const maybeReaction = tryReaction && textLength > 0 && textLength <= 260 && hasReactionEvidence(scores);
           const ratio = Math.max(size.width, size.height) / edge;
-          const retryWallpaper = ratio >= 1.35 && fits && animeScore >= (textLength === 0 ? 0.05 : 0.11);
-          if (retryWallpaper || (collage && animeScore >= 0.60) || (ratio >= 1.24 && maybeReaction)) {
+          const retryWallpaper = ratio >= 1.30 && fits;
+          if (retryWallpaper || (collage && animeScore >= 0.60) || (ratio >= 1.24 && (maybeReaction || tryLandscape))) {
             try {
               const fullFrame = await readFullFrame(source, size);
               const full = await this.anime.rank(context, fullFrame);
-              const retry = this.matchArtwork(full, fullFrame, size, textLength, wallpaperSize, soft, fits, cutoff, tryReaction);
+              const retry = this.matchArtwork(full, fullFrame, size, textLength, wallpaperSize, soft, fits, cutoff,
+                tryReaction, tryLandscape);
               if (retry !== undefined) {
                 return new SceneMatch(retry.category, retry.hint + ' · 全图复判');
               }
@@ -148,7 +159,7 @@ export class LocalPhotoScene {
         }
       }
       const reviewHint = screenshot ? '截图不归入壁纸' : this.wallpaperHint(size.width, size.height, animeScore, fits, cutoff);
-      if (!this.landscape && (this.naturalWallpaperCategory.length === 0 || !fits)) {
+      if (!tryLandscape && (this.naturalWallpaperCategory.length === 0 || !fits)) {
         return new SceneMatch(REVIEW_CATEGORY, reviewHint);
       }
       if (this.loadingModel === undefined) {
@@ -194,12 +205,11 @@ export class LocalPhotoScene {
         (scores[strongest] < 0.18 || landscapeScore < 0.5))) {
         return new SceneMatch(REVIEW_CATEGORY, reviewHint);
       }
-      const ratio = size.width / size.height;
-      if (!screenshot && this.naturalWallpaperCategory.length > 0 && textLength <= 7 && size.width >= 720 &&
-        size.height >= 1280 && ratio >= 0.43 && ratio <= 0.60) {
-        return new SceneMatch(this.naturalWallpaperCategory, '识别到风景，符合竖屏壁纸比例');
+      if (fits && this.naturalWallpaperCategory.length > 0) {
+        return new SceneMatch(this.naturalWallpaperCategory, '识别到风景，符合壁纸尺寸');
       }
-      return this.landscape ? new SceneMatch('风景', '识别到自然风景') : new SceneMatch(REVIEW_CATEGORY, reviewHint);
+      return tryLandscape ? new SceneMatch(this.landscapeCategory, '识别到自然风景') :
+        new SceneMatch(REVIEW_CATEGORY, reviewHint);
     } finally {
       try {
         await pixels?.release();
@@ -214,7 +224,7 @@ export class LocalPhotoScene {
   }
 
   private matchArtwork(scores: Float32Array, rgba: Uint8Array, size: image.Size, textLength: number, wallpaperSize: boolean,
-    soft: boolean, fits: boolean, cutoff: number, tryReaction: boolean): SceneMatch | undefined {
+    soft: boolean, fits: boolean, cutoff: number, tryReaction: boolean, tryLandscape: boolean): SceneMatch | undefined {
     const compact = Math.max(size.width, size.height) <= 960;
     const squareSticker = tryReaction && textLength <= 2 &&
       Math.abs(size.width / size.height - 1) <= 0.05 && looksLikeSquareSticker(scores, rgba, MODEL_SIZE);
@@ -231,13 +241,27 @@ export class LocalPhotoScene {
       return this.reactionCategory.length > 0 ? new SceneMatch(this.reactionCategory, hint) :
         new SceneMatch(REVIEW_CATEGORY, '疑似聊天表情，建议手动确认');
     }
-    if (wallpaperSize && this.animeCategory.length > 0 && size.width < size.height &&
+    if (wallpaperSize && this.animeCategory.length > 0 &&
       looksLikeAnimeCollage(scores, textLength)) {
-      return new SceneMatch(this.animeCategory, '动漫拼贴 · 符合手机壁纸尺寸');
+      return new SceneMatch(this.animeCategory, '动漫拼贴 · 符合壁纸尺寸');
     }
-    if (fits && animeArtworkScore(scores) >= cutoff) {
+    if (fits && this.animeCategory.length > 0 && matchesAnimeWallpaper(scores, cutoff, textLength)) {
       return new SceneMatch(this.animeCategory, size.width < size.height ?
         '动漫插画 · 符合手机壁纸尺寸' : '动漫插画 · 符合电脑壁纸尺寸');
+    }
+    if (fits || tryLandscape) {
+      const scene = photographicScene(scores);
+      if (fits && scene === 'portrait' && this.portraitWallpaperCategory.length > 0) {
+        return new SceneMatch(this.portraitWallpaperCategory, '真人摄影 · 符合壁纸尺寸');
+      }
+      if (scene === 'landscape') {
+        if (fits && this.naturalWallpaperCategory.length > 0) {
+          return new SceneMatch(this.naturalWallpaperCategory, '自然风景 · 符合壁纸尺寸');
+        }
+        if (tryLandscape) {
+          return new SceneMatch(this.landscapeCategory, '识别到自然风景');
+        }
+      }
     }
     return undefined;
   }
@@ -249,7 +273,8 @@ export class LocalPhotoScene {
     }
     if (fits) {
       return this.animeUnavailable ? '动漫识别暂不可用' :
-        '动漫得分 ' + Math.floor(score * 100) + '/100，门槛 ' + Math.round(cutoff * 100);
+        '动漫得分 ' + Math.floor(score * 100) + '/100，门槛 ' + Math.round(cutoff * 100) +
+          (score >= cutoff ? ' · 其他画面线索仍有冲突' : '');
     }
     return fitsWallpaperSize(width, height) ? '文字较多，跳过壁纸判断' :
       '壁纸尺寸或比例不符（' + width + ' × ' + height + '）';

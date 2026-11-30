@@ -5,8 +5,8 @@ export function fitsWallpaper(width: number, height: number, textLength: number)
 export function fitsWallpaperSize(width: number, height: number): boolean {
   const ratio = width / height;
   const phone = width >= 540 && height >= 960 && ratio >= 0.40 && ratio <= 0.80;
-  const desktop = width >= 1280 && height >= 720 &&
-    ((ratio >= 1.24 && ratio <= 2.45) || (width >= 2800 && ratio >= 3.40 && ratio <= 3.65));
+  const desktop = width >= 1024 && height >= 576 &&
+    ((ratio >= 1.20 && ratio <= 2.65) || (width >= 2500 && ratio >= 3.0 && ratio <= 4.0));
   return phone || desktop;
 }
 
@@ -15,7 +15,7 @@ export function wallpaperThreshold(width: number, height: number): number {
   const standard = Math.max(width, height) >= 1080 &&
     (Math.abs(ratio - 1.78) <= 0.07 || Math.abs(ratio - 2.17) <= 0.12 || Math.abs(ratio - 2.37) <= 0.06 ||
       (width > height && (Math.abs(ratio - 1.60) <= 0.06 || Math.abs(ratio - 3.56) <= 0.12)));
-  return standard ? ANIME_THRESHOLD - 0.06 : ANIME_THRESHOLD;
+  return standard ? ANIME_THRESHOLD : ANIME_THRESHOLD + 0.04;
 }
 
 export function captionLength(text: string): number {
@@ -27,15 +27,16 @@ export function isAnimeArtwork(scores: Float32Array): boolean {
   return animeArtworkScore(scores) >= ANIME_THRESHOLD;
 }
 
-export const ANIME_THRESHOLD: number = 0.42;
+export const ANIME_THRESHOLD: number = 0.28;
 
 function bestAnime(scores: Float32Array): number {
-  return Math.max(scores[0], scores[1], scores[2], scores[7], scores[8], scores[9], scores[19],
+  const character = Math.max(scores[0], scores[1], scores[2], scores[7], scores[8], scores[9], scores[19],
     scores[21], scores[22], scores[23]);
+  return scores.length === 43 ? Math.max(character, scores[38], scores[39], scores[42]) : character;
 }
 
 export function animeArtworkScore(scores: Float32Array): number {
-  if (scores.length !== 30 || scores.some(value => !Number.isFinite(value))) {
+  if ((scores.length !== 30 && scores.length !== 43) || scores.some(value => !Number.isFinite(value))) {
     throw new Error('动漫模型输出不正确');
   }
   // Use the strongest anime description so extra prompts do not inflate its score.
@@ -47,6 +48,32 @@ export function animeArtworkScore(scores: Float32Array): number {
     total += Math.exp(scores[index] - best);
   }
   return animeWeight / (total + Math.exp(scores[15] - best));
+}
+
+export function matchesAnimeWallpaper(scores: Float32Array, cutoff: number, textLength: number = 0): boolean {
+  const photograph = Math.max(scores[3], scores[4], scores[15],
+    scores[30] ?? -Infinity, scores[31] ?? -Infinity, scores[32] ?? -Infinity,
+    scores[33] ?? -Infinity, scores[34] ?? -Infinity, scores[35] ?? -Infinity);
+  const document = Math.max(scores[5], scores[6], scores[16], scores[17], scores[18]);
+  const anime = bestAnime(scores);
+  const score = animeArtworkScore(scores);
+  // A text-free illustration can score close to a photo because it contains realistic lighting and clothing.
+  const photoMargin = textLength === 0 && score >= 0.39 ? -0.60 : 0.15;
+  return score >= cutoff && anime >= photograph + photoMargin && anime > document + 0.35;
+}
+
+export function photographicScene(scores: Float32Array): string {
+  if (scores.length !== 43) {
+    return '';
+  }
+  const portrait = Math.max(scores[30], scores[31], scores[32], scores[40], scores[41]);
+  const landscape = Math.max(scores[4], scores[33], scores[34], scores[35]);
+  const other = Math.max(bestAnime(scores), scores[5], scores[6], scores[15], scores[16], scores[17], scores[18],
+    scores[24], scores[25], scores[26], scores[27], scores[28], scores[29], scores[36], scores[37]);
+  if (portrait >= Math.max(landscape, other, scores[3]) + 0.55) {
+    return 'portrait';
+  }
+  return landscape >= Math.max(portrait, other, scores[3]) + 0.55 ? 'landscape' : '';
 }
 
 export function hasSoftEdges(rgba: Uint8Array, side: number): boolean {

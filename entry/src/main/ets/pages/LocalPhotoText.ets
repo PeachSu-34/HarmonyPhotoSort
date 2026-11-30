@@ -15,10 +15,12 @@ export class PhotoTextError extends Error {
 export class PhotoReading {
   readonly text: string;
   readonly animatedGif: boolean;
+  readonly wallpaperText: string;
 
-  constructor(text: string, animatedGif: boolean = false) {
+  constructor(text: string, animatedGif: boolean = false, wallpaperText: string = text) {
     this.text = text;
     this.animatedGif = animatedGif;
+    this.wallpaperText = wallpaperText;
   }
 }
 
@@ -46,7 +48,7 @@ export async function readPhoto(uri: string, detectGif: boolean): Promise<PhotoR
         return new PhotoReading('', true);
       }
     }
-    return new PhotoReading(await recognizePhotoSource(source));
+    return await recognizePhotoSourceWithLayout(source);
   } catch (error) {
     if (error instanceof PhotoTextError) {
       throw error;
@@ -64,6 +66,10 @@ export async function readPhoto(uri: string, detectGif: boolean): Promise<PhotoR
 }
 
 export async function recognizePhotoSource(source: image.ImageSource): Promise<string> {
+  return (await recognizePhotoSourceWithLayout(source)).text;
+}
+
+async function recognizePhotoSourceWithLayout(source: image.ImageSource): Promise<PhotoReading> {
   try {
     let size: image.Size;
     try {
@@ -91,7 +97,7 @@ export async function recognizePhotoSource(source: image.ImageSource): Promise<s
           desiredSize: scaledSize(region, Math.min(1, 1700 / Math.max(region.width, region.height))),
           cropAndScaleStrategy: image.CropAndScaleStrategy.CROP_FIRST,
           desiredPixelFormat: image.PixelMapFormat.RGBA_8888
-        });
+        }, false);
       }
       const retryScale = shortSide < 256 ? Math.min(256 / shortSide, 2304 / longSide) : Math.min(1, 1600 / longSide);
       return await recognizePixels(source, {
@@ -115,16 +121,29 @@ function scaledSize(size: image.Size, scale: number): image.Size {
   };
 }
 
-async function recognizePixels(source: image.ImageSource, options: image.DecodingOptions): Promise<string> {
+async function recognizePixels(source: image.ImageSource, options: image.DecodingOptions,
+  fullImage: boolean = true): Promise<PhotoReading> {
   let pixels: image.PixelMap | undefined;
   let step = '解码图片';
   try {
     pixels = await source.createPixelMap(options);
     step = '识别文字';
     const result = await textRecognition.recognizeText({ pixelMap: pixels });
-    const text = result.value ?? '';
-    return text.trim().length > 0 ? text : (result.blocks ?? [])
-      .map(block => block.value || (block.lines ?? []).map(line => line.value).join('\n')).join('\n');
+    const blocks = result.blocks ?? [];
+    const resultText = result.value ?? '';
+    const text = resultText.trim().length > 0 ? resultText :
+      blocks.map(block => block.value || (block.lines ?? []).map(line => line.value).join('\n')).join('\n');
+    if (!fullImage || text.trim().length === 0) {
+      return new PhotoReading(text);
+    }
+    const size = (await pixels.getImageInfo()).size;
+    const lines = blocks.flatMap(block => block.lines ?? []).filter(line => line.value.trim().length > 0);
+    const allTextLocated = lines.length > 0 &&
+      lines.map(line => line.value).join('').replace(/\s/g, '') === text.replace(/\s/g, '');
+    const onlyCornerText = allTextLocated && lines.every(line => line.cornerPoints.length === 4 &&
+      line.cornerPoints.every(point => point.x >= size.width * 0.60 && point.x <= size.width &&
+        point.y >= size.height * 0.78 && point.y <= size.height));
+    return new PhotoReading(text, false, onlyCornerText ? '' : text);
   } catch (error) {
     throw new PhotoTextError(step, (error as BusinessError).code);
   } finally {

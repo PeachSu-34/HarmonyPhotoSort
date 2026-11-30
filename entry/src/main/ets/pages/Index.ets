@@ -1,13 +1,13 @@
 import { abilityAccessCtrl, common, Permissions } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
-import { matchCategory, parseCategories, REVIEW_CATEGORY, TRASH_CATEGORY } from './CategoryRules';
+import { isWallpaperCategory, matchCategory, parseCategories, REVIEW_CATEGORY, TRASH_CATEGORY } from './CategoryRules';
 import { LocalPhotoScene } from './LocalPhotoScene';
 import { readPhoto } from './LocalPhotoText';
 import { LocalTextSemantic } from './LocalTextSemantic';
 import { findScreenshots, PhotoRow, PhotoRows } from './PhotoBatch';
 import { PhotoBackground } from './PhotoBackground';
-import { EXPORT_LIMIT, PhotoExport, photoDisplayName } from './PhotoExport';
+import { photoDisplayName } from './PhotoExport';
 import { ExistingAlbums } from './ExistingAlbums';
 
 const INITIAL_CATEGORIES: string = '信息\n知识\n动漫壁纸\n表情包';
@@ -69,14 +69,17 @@ struct Index {
   @State private albumSheetVisible: boolean = false;
   @State private archiveGroup: string = '';
   @State private albumNames: string[] = [];
+  @State private noWritableAlbums: boolean = false;
   @State private albumTargets: Map<string, string> = new Map<string, string>();
-  private readonly deniedAlbumPermissions: Set<Permissions> = new Set<Permissions>();
   private albums: photoAccessHelper.Album[] = [];
   private readonly existingAlbums: ExistingAlbums = new ExistingAlbums();
   @State private needsTrashPermission: boolean = false;
+  @State private needsAlbumReadPermission: boolean = false;
+  @State private archivedBannerCount: number = 0;
+  @State private moveDeleteNoticeCount: number = 0;
   @State private feedback: string = '';
   private feedbackTimer: number = -1;
-  private readonly photoExport: PhotoExport = new PhotoExport();
+  private permissionSettingsPending: Permissions | undefined = undefined;
   private rows: PhotoRows = new PhotoRows();
   private listScroller: Scroller = new Scroller();
   private anchorRequest: number = 0;
@@ -85,14 +88,19 @@ struct Index {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
 
-  private async openGalleryForTrash(): Promise<void> {
+  onPageShow(): void {
+    this.refreshAlbumPermissionState();
+  }
+
+  private async openGallery(instruction: string): Promise<void> {
+    this.status = instruction;
     try {
       await this.context().startAbility({
         bundleName: 'com.huawei.hmos.photos',
         abilityName: 'com.huawei.hmos.photos.MainAbility'
       });
     } catch (_error) {
-      this.showFeedback('请手动打开系统图库，核对并删除对应原照片。');
+      this.showFeedback('请手动打开系统图库。' + instruction);
     }
   }
 
@@ -107,7 +115,6 @@ struct Index {
         this.revealRequest++;
         this.resultsVisible = true;
         const picked = Array.from(new Set((append ? this.selectedUris : []).concat(result.photoUris))).slice(0, BATCH_LIMIT);
-        this.photoExport.retain(picked);
         this.getUIContext().animateTo({ duration: 170, curve: Curve.EaseOut }, () => {
           this.selectedUris = picked;
           this.groups = [];
@@ -159,6 +166,7 @@ struct Index {
         let textLength = 0;
         let hint = '';
         let text = '';
+        let wallpaperText = '';
         try {
           const reading = await readPhoto(uri, gifCategory.length > 0);
           if (reading.animatedGif) {
@@ -168,6 +176,7 @@ struct Index {
             continue;
           }
           text = reading.text;
+          wallpaperText = reading.wallpaperText;
           textLength = text.replace(/\s/g, '').length;
           category = matchCategory(text, rules);
           hint = textLength > 0 ? '已读 ' + textLength + ' 字' : '未检测到文字';
@@ -177,6 +186,17 @@ struct Index {
         } catch (error) {
           unreadable++;
           hint = this.errorText(error as BusinessError);
+        }
+        if (!screenshot && wallpaperText !== text && scene.hasWallpaperCategory()) {
+          try {
+            const wallpaper = await scene.classify(this.context(), uri, wallpaperText, false);
+            if (isWallpaperCategory(wallpaper.category)) {
+              category = wallpaper.category;
+              hint = wallpaper.hint + ' · 已忽略右下角文字';
+            }
+          } catch (_error) {
+            // Preserve normal text and image classification if wallpaper analysis fails.
+          }
         }
         if (category === REVIEW_CATEGORY && !semanticFailed && semantic.shouldAnalyze(textLength)) {
           try {
@@ -190,7 +210,7 @@ struct Index {
             semanticFailed = true;
           }
         }
-        if (screenshot && /^(动漫壁纸|动画壁纸|二次元壁纸|壁纸|手机壁纸|锁屏壁纸|桌面壁纸)$/.test(category)) {
+        if (screenshot && isWallpaperCategory(category)) {
           category = REVIEW_CATEGORY;
           hint = '截图不归入壁纸';
         }
@@ -328,20 +348,118 @@ struct Index {
     this.albumSheetVisible = this.archiveUris().length > 0;
   }
 
+  private hasAlbumPermission(permission: Permissions): boolean {
+    try {
+      return abilityAccessCtrl.createAtManager().verifyAccessTokenSync(
+        this.context().applicationInfo.accessTokenId, permission) === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+    } catch (_error) {
+      return false;
+    }
+  }
+
+  private refreshAlbumPermissionState(): void {
+    this.needsAlbumReadPermission = this.needsAlbumReadPermission && !this.hasAlbumPermission(ALBUM_READ_PERMISSION);
+    this.needsTrashPermission = this.needsTrashPermission && !this.hasAlbumPermission(TRASH_PERMISSION);
+    const pending = this.permissionSettingsPending;
+    if (pending !== undefined) {
+      this.permissionSettingsPending = undefined;
+      const granted = this.hasAlbumPermission(pending);
+      this.setAlbumPermissionNeeded(pending, !granted);
+      this.status = granted ? '权限已开启，已返回原来的结果页，可以继续操作。' : '尚未允许图库访问，可稍后再次授权。';
+      this.showFeedback(this.status);
+      if (granted && pending === ALBUM_READ_PERMISSION && !this.busy) {
+        void this.loadExistingAlbums();
+      }
+    }
+  }
+
   private async requestAlbumPermission(permission: Permissions): Promise<boolean> {
     const manager = abilityAccessCtrl.createAtManager();
-    const results = this.deniedAlbumPermissions.has(permission) ?
-      await manager.requestPermissionOnSetting(this.context(), [permission]) :
-      (await manager.requestPermissionsFromUser(this.context(), [permission])).authResults;
-    const granted = results[0] === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
-    if (granted) {
-      this.deniedAlbumPermissions.delete(permission);
-    } else {
-      this.deniedAlbumPermissions.add(permission);
-      this.status = '未获得相册权限，可再次点击打开系统授权。';
+    let granted = false;
+    try {
+      const context = this.context();
+      granted = manager.verifyAccessTokenSync(context.applicationInfo.accessTokenId, permission) ===
+        abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+      if (!granted) {
+        const result = await manager.requestPermissionsFromUser(context, [permission]);
+        granted = result.authResults[0] === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+      }
+    } catch (error) {
+      granted = this.hasAlbumPermission(permission);
+      if (granted) {
+        this.setAlbumPermissionNeeded(permission, false);
+        return true;
+      }
+      this.status = '系统未能发起图库授权。' + this.errorText(error as BusinessError);
+      this.setAlbumPermissionNeeded(permission, true);
+      this.showFeedback(this.status);
+      return false;
+    }
+    this.setAlbumPermissionNeeded(permission, !granted);
+    if (!granted) {
+      this.status = '未获图库' + (permission === ALBUM_READ_PERMISSION ? '读取' : '写入') +
+        '权限，请点「去系统授权」。';
       this.showFeedback(this.status);
     }
     return granted;
+  }
+
+  private setAlbumPermissionNeeded(permission: Permissions, needed: boolean): void {
+    if (permission === ALBUM_READ_PERMISSION) {
+      this.needsAlbumReadPermission = needed;
+    } else {
+      this.needsTrashPermission = needed;
+    }
+  }
+
+  private async openAlbumPermissionSettings(permission: Permissions): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    let granted = false;
+    const alreadyGranted = this.hasAlbumPermission(permission);
+    const purpose = permission === ALBUM_READ_PERMISSION ? '读取相册' : '保存和移动照片';
+    try {
+      granted = alreadyGranted;
+      if (!granted) {
+        this.status = '请在系统授权面板中允许' + purpose + '，完成后会回到这里。';
+        const context = this.context();
+        const manager = abilityAccessCtrl.createAtManager();
+        const first = await manager.requestPermissionsFromUser(context, [permission]);
+        granted = this.hasAlbumPermission(permission);
+        if (!granted && first.dialogShownResults?.[0] === false) {
+          await manager.requestPermissionOnSetting(context, [permission]);
+          granted = this.hasAlbumPermission(permission);
+        }
+      }
+      this.setAlbumPermissionNeeded(permission, !granted);
+      this.status = granted ? (alreadyGranted ? '已允许' : '授权完成，已返回应用，可继续') + purpose + '。' :
+        '尚未允许' + purpose + '，你可以稍后再次授权。';
+    } catch (_error) {
+      try {
+        const context = this.context();
+        this.permissionSettingsPending = permission;
+        await context.startAbility({
+          bundleName: 'com.huawei.hmos.settings',
+          abilityName: 'com.huawei.hmos.settings.MainAbility',
+          uri: 'application_info_entry',
+          parameters: { pushParams: context.abilityInfo.bundleName }
+        });
+        this.status = '已打开系统应用设置，请在权限中允许图片和视频；返回后会自动刷新授权状态。';
+      } catch (_settingsError) {
+        this.permissionSettingsPending = undefined;
+        this.status = '请在「设置 › 应用和元服务 › 分图匣 › 权限」中检查图片和视频权限。';
+      }
+    } finally {
+      this.busy = false;
+    }
+    if (granted && permission === ALBUM_READ_PERMISSION) {
+      await this.loadExistingAlbums();
+      this.showFeedback('已允许读取相册，列表已刷新。');
+    } else {
+      this.showFeedback(this.status);
+    }
   }
 
   private async loadExistingAlbums(): Promise<void> {
@@ -355,11 +473,14 @@ struct Index {
       }
       this.albums = await this.existingAlbums.list(photoAccessHelper.getPhotoAccessHelper(this.context()));
       this.albumNames = this.albums.map(album => album.albumName);
-      this.status = this.albums.length > 0 ? '请为要归档的分类选择目标相册。' : '图库中没有已有的用户相册。';
-      if (this.albums.length === 0) {
+      this.noWritableAlbums = this.albums.length === 0;
+      this.status = this.noWritableAlbums ? '系统未返回可供应用写入的相册。可在图库新建普通相册，返回后刷新。' :
+        '请为要归档的分类选择目标相册。';
+      if (this.noWritableAlbums) {
         this.showFeedback(this.status);
       }
     } catch (error) {
+      this.needsAlbumReadPermission = !this.hasAlbumPermission(ALBUM_READ_PERMISSION);
       this.showError('读取已有相册', error as BusinessError);
       this.showFeedback(this.status);
     } finally {
@@ -389,6 +510,14 @@ struct Index {
       .reduce((count, group) => count + group.uris.length, 0);
   }
 
+  private async showMoveDeleteNotice(count: number): Promise<void> {
+    this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, () => {
+      this.moveDeleteNoticeCount = count;
+    });
+    // Let the explanation render before opening the system confirmation; no extra user action.
+    await new Promise<void>((resolve) => { setTimeout(resolve, 180); });
+  }
+
   private async archiveToExisting(allGroups: boolean): Promise<void> {
     if (this.busy) {
       return;
@@ -407,32 +536,84 @@ struct Index {
         return;
       }
       this.albumSheetVisible = false;
-      const helper = photoAccessHelper.getPhotoAccessHelper(this.context());
-      let copied = 0;
-      let existing = 0;
-      let failed = 0;
+      const context = this.context();
+      const helper = photoAccessHelper.getPhotoAccessHelper(context);
+      const batchUris = this.selectedUris.slice();
+      const completed = new Set<string>();
+      const cleanup = new Map<string, string>();
+      const cleanupAlbums = new Map<string, photoAccessHelper.Album>();
+      let alreadyInTarget = 0;
       let issue = '';
+      let total = 0;
       for (const group of groups) {
         const uris = allGroups ? group.uris : selected;
-        const result = await this.existingAlbums.archive(helper, this.albums[this.albumIndex(group.name)], uris);
-        copied += result.copied;
-        existing += result.existing;
-        failed += uris.length - result.confirmed.size;
+        total += uris.length;
+        const album = this.albums[this.albumIndex(group.name)];
+        const result = await this.existingAlbums.prepareMove(helper, album,
+          uris, batchUris, context);
+        result.confirmed.forEach(uri => { completed.add(uri); });
+        alreadyInTarget += result.confirmed.size;
+        result.copiedAndVerified.forEach((assetUri, uri) => {
+          cleanup.set(uri, assetUri);
+          cleanupAlbums.set(uri, album);
+        });
         if (result.issue.length > 0) {
           issue = result.issue;
         }
-        if (!allGroups && this.archiveGroup.length === 0) {
-          this.removeFromBatch(result.confirmed);
+      }
+      const verified = Array.from(cleanup.keys());
+      for (let offset = 0; offset < verified.length; offset += 300) {
+        const pendingOriginals = verified.slice(offset, offset + 300);
+        const originals: string[] = [];
+        const assetUris: string[] = [];
+        const targets = new Set(pendingOriginals.map(uri => cleanupAlbums.get(uri)));
+        for (const album of targets) {
+          if (album === undefined) {
+            continue;
+          }
+          const candidates = pendingOriginals.filter(uri => cleanupAlbums.get(uri) === album);
+          const result = await this.existingAlbums.verifyPreparedMove(helper, album, candidates, batchUris, context);
+          result.confirmed.forEach(uri => { completed.add(uri); });
+          alreadyInTarget += result.confirmed.size;
+          result.copiedAndVerified.forEach((assetUri, uri) => {
+            originals.push(uri);
+            assetUris.push(assetUri);
+          });
+          if (result.issue.length > 0) {
+            issue = result.issue;
+          }
+        }
+        if (assetUris.length === 0) {
+          continue;
+        }
+        try {
+          await this.showMoveDeleteNotice(assetUris.length);
+          await photoAccessHelper.MediaAssetChangeRequest.deleteAssets(context, assetUris);
+          originals.forEach(uri => { completed.add(uri); });
+        } catch (error) {
+          const failure = error as BusinessError;
+          this.needsTrashPermission = !this.hasAlbumPermission(TRASH_PERMISSION);
+          issue = '部分副本已就绪，原图尚未移入「最近删除」，可再次移动。' + this.errorText(failure);
+          break;
+        } finally {
+          this.moveDeleteNoticeCount = 0;
         }
       }
-      const summary = '已归档 ' + copied + ' 张' + (existing > 0 ? '，已在目标相册 ' + existing + ' 张' : '') +
-        (failed > 0 ? '，' + failed + ' 张未归档' : '') + '。';
+      this.removeFromBatch(completed);
+      const moved = completed.size - alreadyInTarget;
+      const pending = total - completed.size;
+      const summary = '已移动 ' + moved + ' 张' + (alreadyInTarget > 0 ? '，已在目标相册 ' + alreadyInTarget + ' 张' : '') +
+        (pending > 0 ? '，' + pending + ' 张未完成' : '') + '。';
       this.status = summary + (issue.length > 0 ? '\n' + issue : '');
       this.showFeedback(summary);
+      if (moved > 0) {
+        this.archivedBannerCount = moved;
+      }
     } catch (error) {
-      this.showError('归档到已有相册', error as BusinessError);
+      this.showError('移动到已有相册', error as BusinessError);
       this.showFeedback(this.status);
     } finally {
+      this.moveDeleteNoticeCount = 0;
       this.busy = false;
     }
   }
@@ -450,54 +631,19 @@ struct Index {
     this.refreshRows();
   }
 
-  private async archiveSelection(single: boolean): Promise<void> {
-    if (this.busy) {
-      return;
-    }
-    const groupName = this.archiveGroup || this.selectionGroup;
-    const uris = this.archiveUris().slice(0, EXPORT_LIMIT);
-    if (uris.length === 0 || (single && uris.length !== 1)) {
-      return;
-    }
-    this.albumSheetVisible = false;
-    this.busy = true;
-    const saved = new Set<string>();
-    let failed = 0;
-    let issue = '';
-    try {
-      if (!single && !await this.photoExport.authorizeBatch(this.context(), uris, groupName)) {
-        this.showFeedback('已取消保存。');
-        return;
-      }
-      for (const uri of uris) {
-        try {
-          await this.photoExport.save(this.context(), uri, groupName, single);
-          saved.add(uri);
-        } catch (error) {
-          failed++;
-          issue = this.errorText(error as BusinessError);
-        }
-      }
-      const summary = '已保存 ' + saved.size + ' 张副本' + (failed > 0 ? '，' + failed + ' 张未保存' : '') + '。';
-      this.status = summary + (issue.length > 0 ? '\n' + issue : '');
-      this.showFeedback(summary);
-    } catch (error) {
-      this.showError('保存到图库', error as BusinessError);
-      this.showFeedback(this.status);
-    } finally {
-      this.removeFromBatch(saved);
-      this.busy = false;
-    }
-  }
-
   private confirmTrash(): void {
     const uris = this.groups.find(group => group.name === TRASH_CATEGORY)?.uris.slice() ?? [];
+    this.confirmTrashUris(uris);
+  }
+
+  private confirmTrashUris(uris: string[]): void {
     if (uris.length === 0 || this.busy) {
       return;
     }
+    this.albumSheetVisible = false;
     this.getUIContext().showAlertDialog({
       title: '移到最近删除？',
-      message: '将手动放入「删除」的 ' + uris.length + ' 张原照片移到系统图库的「最近删除」。',
+      message: '将选中的 ' + uris.length + ' 张原照片移到系统图库的「最近删除」。',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '移到最近删除', fontColor: $r('app.color.danger_text'),
         action: () => { void this.trashPhotos(uris); } }
@@ -508,25 +654,6 @@ struct Index {
     return this.groups.find(group => group.name === TRASH_CATEGORY)?.uris.length ?? 0;
   }
 
-  private async openTrashPermissionSettings(): Promise<void> {
-    if (this.busy || !this.needsTrashPermission || this.trashCount() === 0) {
-      return;
-    }
-    this.busy = true;
-    try {
-      const results = await abilityAccessCtrl.createAtManager().requestPermissionOnSetting(this.context(),
-        [TRASH_PERMISSION]);
-      this.needsTrashPermission = results[0] !== abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
-      this.status = this.needsTrashPermission ? '尚未允许图库写权限，原照片仍在图库。' :
-        '已获图库写权限，请重新确认要移到「最近删除」的照片。';
-    } catch (error) {
-      this.status = '无法打开授权页。请在「设置 › 应用和元服务 › 照片归类 › 权限」中检查图片和视频权限。';
-    } finally {
-      this.busy = false;
-      this.showFeedback(this.status);
-    }
-  }
-
   private async trashPhotos(uris: string[]): Promise<void> {
     if (this.busy) {
       return;
@@ -534,11 +661,7 @@ struct Index {
     this.busy = true;
     const moved = new Set<string>();
     try {
-      const permission = await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(this.context(),
-        [TRASH_PERMISSION]);
-      this.needsTrashPermission = permission.authResults[0] !== abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
-      if (this.needsTrashPermission) {
-        this.status = '图库写权限未开启。点「去系统授权」开启后，再确认删除。';
+      if (!await this.requestAlbumPermission(TRASH_PERMISSION)) {
         return;
       }
       for (let offset = 0; offset < uris.length; offset += 300) {
@@ -548,15 +671,12 @@ struct Index {
       }
       this.status = '已将 ' + moved.size + ' 张原照片移到「最近删除」。';
     } catch (error) {
-      this.needsTrashPermission = (error as BusinessError).code === 201;
-      this.status = '已移到最近删除 ' + moved.size + ' 张，其余仍在删除分组。' + this.errorText(error as BusinessError);
+      this.needsTrashPermission = !this.hasAlbumPermission(TRASH_PERMISSION);
+      this.status = '已移到最近删除 ' + moved.size + ' 张，其余照片仍保留。' + this.errorText(error as BusinessError);
     } finally {
       if (moved.size > 0) {
-        this.selectedUris = this.selectedUris.filter(uri => !moved.has(uri));
-        this.groups = this.groups.map(group => new PhotoGroup(group.name,
-          group.uris.filter(uri => !moved.has(uri))));
         moved.forEach(uri => this.photoHints.delete(uri));
-        this.refreshRows();
+        this.removeFromBatch(moved);
       }
       this.busy = false;
       this.getUIContext().getPromptAction().showToast({ message: this.status });
@@ -657,7 +777,7 @@ struct Index {
         if (row.count > 0) {
           Button('打开系统图库').fontSize(13).height(40).enabled(!this.busy)
             .backgroundColor($r('app.color.summary')).fontColor($r('app.color.main_text'))
-            .onClick(() => { void this.openGalleryForTrash(); })
+            .onClick(() => { void this.openGallery('请在系统图库中核对并删除对应原照片。'); })
         }
       } else if (this.selectionGroup.length === 0 && row.count > 0) {
         Row({ space: 8 }) {
@@ -746,7 +866,8 @@ struct Index {
       Column({ space: 12 }) {
         Row({ space: 14 }) {
           Column({ space: 5 }) {
-            Text('照片归类').fontSize(28).fontWeight(FontWeight.Bold).fontColor($r('app.color.main_text'))
+            Text($r('app.string.EntryAbility_label')).fontSize(26).fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.main_text'))
             Text(this.selectedUris.length === 0 ? '选好照片，一次离线归类' : '本批 ' + this.selectedUris.length + ' 张')
               .fontSize(14).fontColor($r('app.color.secondary_text'))
           }
@@ -829,40 +950,72 @@ struct Index {
           .selected(this.albumIndex(this.archiveGroup || this.selectionGroup))
           .value(this.selectedAlbumName(this.archiveGroup || this.selectionGroup)).width('100%').enabled(!this.busy)
           .onSelect(index => { this.setAlbumTarget(this.archiveGroup || this.selectionGroup, index); })
-        Button('归档到目标相册').width('100%').height(48)
+        Button('移动到目标相册').width('100%').height(48)
           .enabled(!this.busy && this.albumIndex(this.archiveGroup || this.selectionGroup) >= 0)
           .backgroundColor($r('app.color.accent')).fontColor($r('app.color.on_accent'))
           .onClick(() => { void this.archiveToExisting(false); })
       } else {
-        Button('读取已有相册').width('100%').height(44).enabled(!this.busy)
+        Button(this.needsAlbumReadPermission ? '重试读取相册' : '读取已有相册')
+          .width('100%').height(44).enabled(!this.busy)
           .backgroundColor($r('app.color.summary')).fontColor($r('app.color.main_text'))
           .onClick(() => { void this.loadExistingAlbums(); })
       }
-      Text('也可直接将副本保存到系统图库。')
-        .fontSize(14).fontColor($r('app.color.secondary_text')).width('100%')
-      if (this.archiveUris().length === 1) {
-        SaveButton({ text: SaveDescription.SAVE_IMAGE, buttonType: ButtonType.Capsule })
-          .width('100%').height(48)
-          .onClick((_event: ClickEvent, result: SaveButtonOnClickResult) => {
-            if (result === SaveButtonOnClickResult.SUCCESS) {
-              void this.archiveSelection(true);
-            } else {
-              this.showFeedback('未获得系统保存授权。');
-            }
-          })
-      } else {
-        Button('批量保存 ' + Math.min(this.archiveUris().length, EXPORT_LIMIT) + ' 张')
-          .enabled(!this.busy && this.archiveUris().length > 0)
-          .width('100%').height(48).backgroundColor($r('app.color.accent')).fontColor($r('app.color.on_accent'))
-          .onClick(() => { void this.archiveSelection(false); })
+      if (this.noWritableAlbums) {
+        Text('可在图库创建普通相册，返回后重新读取。')
+          .fontSize(14).fontColor($r('app.color.secondary_text')).width('100%')
       }
+      Text('移动会先校验目标副本，再将原图放入「最近删除」。系统的“删除”确认是完成移动的最后一步。')
+        .fontSize(14).fontColor($r('app.color.secondary_text')).width('100%')
+      if (this.archiveGroup.length === 0 && this.checkedUris.length > 0) {
+        Button('删除已选 · ' + this.checkedUris.length)
+          .width('100%').height(44).enabled(!this.busy)
+          .backgroundColor($r('app.color.danger_surface')).fontColor($r('app.color.danger_text'))
+          .onClick(() => { this.confirmTrashUris(this.archiveUris()); })
+      }
+      this.albumPermissionActions()
     }
     .width('100%').padding({ top: 14, bottom: 18, left: 20, right: 20 })
+  }
+
+  @Builder
+  albumPermissionActions() {
+    if (this.needsAlbumReadPermission) {
+      Button('允许读取相册').width('100%').height(44).enabled(!this.busy)
+        .backgroundColor($r('app.color.summary')).fontColor($r('app.color.main_text'))
+        .onClick(() => { void this.openAlbumPermissionSettings(ALBUM_READ_PERMISSION); })
+    }
+    if (this.needsTrashPermission) {
+      Text('保存目标副本、将原图移入最近删除，需要图库修改权限。')
+        .fontSize(13).fontColor($r('app.color.secondary_text')).width('100%')
+      Button('允许保存和移动照片').width('100%').height(44).enabled(!this.busy)
+        .backgroundColor($r('app.color.summary')).fontColor($r('app.color.main_text'))
+        .onClick(() => { void this.openAlbumPermissionSettings(TRASH_PERMISSION); })
+    }
+  }
+
+  @Builder
+  archivedBanner() {
+    Row({ space: 12 }) {
+      Image($r('app.media.photosort_icon')).width(36).height(36).borderRadius(9)
+        .draggable(false).accessibilityLevel('no')
+      Text('已归档 ' + this.archivedBannerCount + ' 张').layoutWeight(1)
+        .fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.main_text'))
+      Button('×').width(44).height(44).fontSize(22).backgroundColor(Color.Transparent)
+        .fontColor($r('app.color.main_text')).accessibilityText('关闭归档提示')
+        .onClick(() => { this.archivedBannerCount = 0; })
+    }
+    .width('100%').constraintSize({ maxWidth: 720 })
+    .padding({ left: 12, right: 4, top: 4, bottom: 4 })
+    .borderRadius(14).backgroundColor($r('app.color.summary'))
   }
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
+        if (this.archivedBannerCount > 0) {
+          Column() { this.archivedBanner() }
+            .width('100%').padding({ left: 16, right: 16, top: 8, bottom: 6 })
+        }
         List({ space: 8, scroller: this.listScroller }) {
           ListItem() { this.controls() }
           LazyForEach(this.rows, (row: PhotoRow) => {
@@ -888,12 +1041,15 @@ struct Index {
           }
         })
         if (this.selectionGroup.length > 0) {
-          Row({ space: 12 }) {
-            Button('取消').enabled(!this.busy).backgroundColor($r('app.color.summary'))
-              .fontColor($r('app.color.main_text')).onClick(() => { this.clearSelection(); })
-            Button('归档已选 · ' + this.checkedUris.length).layoutWeight(1)
-              .enabled(!this.busy && this.checkedUris.length > 0).backgroundColor($r('app.color.accent'))
-              .fontColor($r('app.color.on_accent')).onClick(() => { this.openArchivePicker(); })
+          Column({ space: 8 }) {
+            this.albumPermissionActions()
+            Row({ space: 12 }) {
+              Button('取消').enabled(!this.busy).backgroundColor($r('app.color.summary'))
+                .fontColor($r('app.color.main_text')).onClick(() => { this.clearSelection(); })
+              Button('归档已选 · ' + this.checkedUris.length).layoutWeight(1)
+                .enabled(!this.busy && this.checkedUris.length > 0).backgroundColor($r('app.color.accent'))
+                .fontColor($r('app.color.on_accent')).onClick(() => { this.openArchivePicker(); })
+            }.width('100%')
           }
           .width('100%').constraintSize({ maxWidth: 720 }).padding({ left: 16, right: 16, top: 10, bottom: 8 })
           .backgroundColor($r('app.color.panel'))
@@ -906,17 +1062,13 @@ struct Index {
                   .enabled(!this.busy).backgroundColor($r('app.color.summary')).fontColor($r('app.color.main_text'))
                   .onClick(() => { void this.loadExistingAlbums(); })
                 if (this.mappedCount() > 0) {
-                  Button('批量归档 · ' + this.mappedCount()).height(44).layoutWeight(1)
-                    .enabled(!this.busy).backgroundColor($r('app.color.accent')).fontColor($r('app.color.on_accent'))
+                  Button('批量移动 · ' + this.mappedCount()).height(44).layoutWeight(1)
+                    .enabled(!this.busy).backgroundColor($r('app.color.summary')).fontColor($r('app.color.main_text'))
                     .onClick(() => { void this.archiveToExisting(true); })
                 }
               }.width('100%')
             }
-            if (this.needsTrashPermission) {
-              Button('去系统授权').width('100%').height(44).enabled(!this.busy)
-                .backgroundColor($r('app.color.accent')).fontColor($r('app.color.on_accent'))
-                .onClick(() => { void this.openTrashPermissionSettings(); })
-            }
+            this.albumPermissionActions()
             if (this.trashCount() > 0) {
               Button('移到最近删除 · ' + this.trashCount()).width('100%').height(44).enabled(!this.busy)
                 .backgroundColor($r('app.color.danger_surface')).fontColor($r('app.color.danger_text'))
@@ -929,6 +1081,34 @@ struct Index {
         }
     }
     .width('100%').height('100%').backgroundColor($r('app.color.canvas'))
+    if (this.moveDeleteNoticeCount > 0) {
+      Stack({ alignContent: Alignment.Top }) {
+      Row({ space: 12 }) {
+        Image($r('app.media.photosort_icon')).width(46).height(46).borderRadius(13).draggable(false)
+          .border({ width: 1, color: $r('app.color.move_notice_border') })
+          .shadow({ radius: 14, color: $r('app.color.move_notice_icon_glow') })
+          .accessibilityLevel('no')
+        Column({ space: 5 }) {
+          Text('系统“删除”是在完成移动').fontSize(17).fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.move_notice_title'))
+          Text('已校验 ' + this.moveDeleteNoticeCount + ' 张目标副本。确认后原图进入「最近删除」，目标副本保留。')
+            .fontSize(14).fontColor($r('app.color.move_notice_body'))
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }
+      .width('100%').padding(16)
+      Row() {}
+        .width('88%').height(1).position({ x: '6%', y: 2 })
+        .linearGradient({ angle: 90, colors: [['#00FFFFFF', 0], ['#D0D9FFEC', 0.5], ['#00FFFFFF', 1]] })
+        .accessibilityLevel('no')
+      }
+      .width('92%').constraintSize({ maxWidth: 680 }).borderRadius(20)
+      .linearGradient({ angle: 140, colors: [[$r('app.color.move_notice_start'), 0], [$r('app.color.move_notice_end'), 1]] })
+      .border({ width: 2, color: $r('app.color.move_notice_border') })
+      .shadow({ radius: 22, color: $r('app.color.move_notice_glow'), offsetY: 4 })
+      .position({ x: '4%', y: 12 }).zIndex(10).hitTestBehavior(HitTestMode.None)
+      .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -16 })))
+      .accessibilityGroup(true)
+    }
     if (this.feedback.length > 0) {
       Row({ space: 9 }) {
         Image($r('app.media.photosort_icon')).width(26).height(26).borderRadius(8).draggable(false)

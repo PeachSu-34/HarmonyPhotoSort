@@ -1,5 +1,9 @@
 export const REVIEW_CATEGORY: string = '待确认';
 export const TRASH_CATEGORY: string = '删除';
+const ANIME_WALLPAPER_NAMES = /^(动漫壁纸|动画壁纸|二次元壁纸)$/;
+const PORTRAIT_WALLPAPER_NAMES = /^(人物壁纸|人像壁纸|真人壁纸|肖像壁纸|美女壁纸)$/;
+const LANDSCAPE_WALLPAPER_NAMES = /^(风景壁纸|自然壁纸|山水壁纸|自然风景壁纸)$/;
+const GENERIC_WALLPAPER_NAMES = /^(壁纸|手机壁纸|锁屏壁纸|桌面壁纸|电脑壁纸|横屏壁纸)$/;
 
 const DEFAULT_KEYWORDS: Map<string, string[]> = new Map<string, string[]>([
   ['重要信息', [
@@ -84,16 +88,23 @@ export function parseCategories(input: string): CategoryRule[] {
   return rules;
 }
 
-export function wallpaperCategory(rules: CategoryRule[], anime: boolean): string {
-  if (anime) {
-    const specific = rules.find(rule => rule.useDefaults &&
-      /^(动漫壁纸|动画壁纸|二次元壁纸)$/.test(rule.name));
-    if (specific !== undefined) {
-      return specific.name;
-    }
+export function wallpaperCategory(rules: CategoryRule[], kind: 'anime' | 'portrait' | 'landscape',
+  allowGeneric: boolean = true): string {
+  const specific = kind === 'anime' ? ANIME_WALLPAPER_NAMES :
+    kind === 'portrait' ? PORTRAIT_WALLPAPER_NAMES : LANDSCAPE_WALLPAPER_NAMES;
+  const match = rules.find(rule => rule.useDefaults && specific.test(rule.name));
+  if (match !== undefined) {
+    return match.name;
   }
-  return rules.find(rule => rule.useDefaults &&
-    /^(壁纸|手机壁纸|锁屏壁纸|桌面壁纸)$/.test(rule.name))?.name ?? '';
+  if (kind === 'portrait' || !allowGeneric) {
+    return '';
+  }
+  return rules.find(rule => rule.useDefaults && GENERIC_WALLPAPER_NAMES.test(rule.name))?.name ?? '';
+}
+
+export function isWallpaperCategory(name: string): boolean {
+  return ANIME_WALLPAPER_NAMES.test(name) || PORTRAIT_WALLPAPER_NAMES.test(name) ||
+    LANDSCAPE_WALLPAPER_NAMES.test(name) || GENERIC_WALLPAPER_NAMES.test(name);
 }
 
 function descriptionStart(line: string): number {
