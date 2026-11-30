@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "cn.photosort.harmonyalbumprobe",
     "vendor": "PhotoSort",
-    "versionCode": 39,
-    "versionName": "0.8.8",
+    "versionCode": 40,
+    "versionName": "0.8.9",
     "icon": "$media:photosort_layered",
     "label": "$string:app_name"
   }

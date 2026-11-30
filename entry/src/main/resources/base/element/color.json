@@ -37,6 +37,10 @@
       "value": "#00665B"
     },
     {
+      "name": "feedback_link",
+      "value": "#1457A6"
+    },
+    {
       "name": "on_accent",
       "value": "#FFFFFF"
     },

@@ -17,7 +17,7 @@ constexpr size_t MAX_TOKENS = 192;
 constexpr size_t FEATURE_COUNT = 512;
 constexpr int32_t VOCABULARY_SIZE = 21128;
 constexpr size_t IMAGE_VALUES = 3 * 224 * 224;
-constexpr size_t SCENE_COUNT = 43;
+constexpr size_t SCENE_COUNT = 79;
 constexpr size_t PROMPT_WIDTH = 10;
 
 struct EmbeddingRequest {
@@ -126,7 +126,43 @@ void CalculateScenes(napi_env, void* data)
             49406, 320, 6433, 5994, 556, 550, 6469, 49407, 1, 1,
             49406, 320, 2308, 2862, 530, 320, 1570, 49407, 1, 1,
             49406, 550, 6368, 5352, 539, 320, 2308, 49407, 1, 1,
-            49406, 320, 2794, 3086, 539, 320, 4167, 49407, 1, 1
+            49406, 320, 2794, 3086, 539, 320, 4167, 49407, 1, 1,
+            49406, 320, 1125, 539, 320, 3703, 2368, 49407, 1, 1, // a photo of a pet cat
+            49406, 320, 1125, 539, 320, 3703, 1929, 49407, 1, 1, // a photo of a pet dog
+            49406, 320, 1125, 539, 320, 3703, 10274, 49407, 1, 1, // a photo of a pet rabbit
+            49406, 320, 1125, 539, 320, 3703, 33313, 49407, 1, 1, // a photo of a pet hamster
+            49406, 320, 3703, 3329, 530, 320, 11838, 49407, 1, 1, // a pet bird in a cage
+            49406, 3703, 2759, 530, 550, 16814, 49407, 1, 1, 1, // pet fish in an aquarium
+            49406, 320, 1125, 539, 320, 11452, 5478, 49407, 1, 1, // a photo of a cooked meal
+            49406, 320, 3814, 539, 15782, 49407, 1, 1, 1, 1, // a bowl of noodles
+            49406, 320, 5135, 539, 4271, 1559, 49407, 1, 1, 1, // a plate of Chinese food
+            49406, 320, 1125, 539, 9753, 49407, 1, 1, 1, 1, // a photo of dessert
+            49406, 320, 5135, 539, 5190, 49407, 1, 1, 1, 1, // a plate of fruit
+            49406, 320, 3979, 530, 320, 3313, 49407, 1, 1, 1, // a drink in a glass
+            49406, 320, 1125, 539, 3290, 49407, 1, 1, 1, 1, // a photo of breakfast
+            49406, 320, 1125, 539, 3220, 4995, 49407, 1, 1, 1, // a photo of wild animals
+            49406, 320, 11781, 4668, 5988, 49407, 1, 1, 1, 1, // a stuffed animal toy
+            49406, 320, 7651, 4668, 11270, 49407, 1, 1, 1, 1, // a cartoon animal sticker
+            49406, 320, 4489, 6225, 49407, 1, 1, 1, 1, 1, // a restaurant menu
+            49406, 550, 7893, 5135, 537, 1937, 49407, 1, 1, 1, // an empty plate and cup
+            49406, 320, 1125, 539, 29656, 32409, 49407, 1, 1, 1, // a photo of packaged groceries
+            49406, 320, 1125, 539, 4023, 49407, 1, 1, 1, 1, // a photo of flowers
+            49406, 320, 48581, 4107, 3912, 49407, 1, 1, 1, 1, // a potted houseplant
+            49406, 320, 2660, 705, 539, 3912, 5579, 49407, 1, 1, // a close up of plant leaves
+            49406, 320, 1125, 539, 320, 1615, 49407, 1, 1, 1, // a photo of a car
+            49406, 320, 12311, 3231, 49407, 1, 1, 1, 1, 1, // a passenger train
+            49406, 320, 2840, 525, 518, 1759, 49407, 1, 1, 1, // a bus on the road
+            49406, 320, 1125, 539, 550, 16451, 49407, 1, 1, 1, // a photo of an airplane
+            49406, 320, 1125, 539, 320, 2307, 49407, 1, 1, 1, // a photo of a building
+            49406, 320, 1305, 14606, 536, 930, 49407, 1, 1, 1, // a city skyline at night
+            49406, 320, 8853, 539, 4920, 49407, 1, 1, 1, 1, // a photograph of architecture
+            49406, 320, 3066, 4570, 525, 2170, 49407, 1, 1, 1, // a concert crowd on stage
+            49406, 320, 1125, 539, 320, 2054, 1063, 49407, 1, 1, // a photo of a sports game
+            49406, 320, 1125, 539, 320, 10422, 4306, 49407, 1, 1, // a photo of a consumer product
+            49406, 320, 2660, 705, 539, 550, 21297, 49407, 1, 1, // a close up of an insect
+            49406, 320, 9738, 525, 320, 7232, 49407, 1, 1, 1, // a butterfly on a leaf
+            49406, 320, 1882, 2477, 530, 320, 2439, 49407, 1, 1, // a football player in a match
+            49406, 11485, 539, 1559, 2041, 633, 4348, 49407, 1, 1, // plates of food seen from above
         };
         std::array<int64_t, SCENE_COUNT * PROMPT_WIDTH> mask{};
         for (size_t index = 0; index < tokens.size(); index++) {

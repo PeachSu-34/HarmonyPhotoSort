@@ -5,6 +5,45 @@ const PORTRAIT_WALLPAPER_NAMES = /^(人物壁纸|人像壁纸|真人壁纸|肖�
 const LANDSCAPE_WALLPAPER_NAMES = /^(风景壁纸|自然壁纸|山水壁纸|自然风景壁纸)$/;
 const GENERIC_WALLPAPER_NAMES = /^(壁纸|手机壁纸|锁屏壁纸|桌面壁纸|电脑壁纸|横屏壁纸)$/;
 
+export type ContentKind = 'portrait' | 'anime' | 'landscape' | 'reaction' | 'notes' |
+  'pet' | 'food' | 'plant' | 'transport' | 'city' | 'cat' | 'dog' | 'rabbit' | 'dessert' |
+  'receipt' | 'order' | 'schedule' | 'chat' | 'travel';
+
+const CONTENT_NAMES: Map<ContentKind, RegExp> = new Map<ContentKind, RegExp>([
+  ['portrait', /^(真人|人物|人像|肖像|真人照片|人物照片|人像照片|人像摄影|真人摄影|人物摄影|拍人像|日常拍的人)$/],
+  ['anime', /^(动漫|动画|二次元|漫画|动漫图|二次元图片|动漫图片|漫画图片|动漫插画|二次元插画)$/],
+  ['landscape', /^(风景|自然风景|自然景观|山水|风光|自然风光|风景照|风景照片|风景摄影)$/],
+  ['reaction', /^(表情包|聊天表情|梗图|聊天贴纸|斗图|斗图表情|聊天表情包)$/],
+  ['notes', /^(课堂笔记|课堂记录|上课笔记|课上笔记|课程笔记|学习笔记|手写笔记|课堂手记|笔记照片)$/],
+  ['pet', /^(宠物|宠物照片|宠物照|宠物摄影|萌宠|毛孩子|家养宠物|铲屎官的毛孩子)$/],
+  ['food', /^(美食|食物|美食照片|美食照|美食摄影|吃的|餐饮|饭菜|料理|餐食|一日三餐|舌尖上的一日三餐)$/],
+  ['plant', /^(植物|花草|花草植物|花卉|花花草草|绿植|植物照片|植物摄影)$/],
+  ['transport', /^(交通工具|汽车火车飞机|交通工具照片)$/],
+  ['city', /^(城市|城市建筑|城市风光|建筑|建筑摄影|城市景观|街景|城市轮廓)$/],
+  ['cat', /^(?:(?:只要|只收|只找)?(?:猫|猫咪)(?:照片|图片)?|猫片)$/],
+  ['dog', /^(?:(?:只要|只收|只找)?(?:狗|狗狗)(?:照片|图片)?|汪星人)$/],
+  ['rabbit', /^(?:只要|只收|只找)?(?:兔子|宠物兔)(?:照片|图片)?$/],
+  ['dessert', /^(?:只要|只收|只找)?(?:甜点|甜品|甜食)(?:照片|图片)?$/],
+  ['receipt', /^(票据账单|票据|账单|报销票据|消费凭证|付款凭证|收据发票)$/],
+  ['order', /^(订单物流|订单|订单截图|物流|快递物流|购物订单)$/],
+  ['schedule', /^(课表|课程表|课程安排|上课安排)$/],
+  ['chat', /^(聊天截图|聊天记录|对话截图|聊天对话)$/],
+  ['travel', /^(车票行程|车票|出行行程|旅行行程|车票机票|出行凭证)$/]
+]);
+
+export function hasContentKind(name: string, kind: ContentKind): boolean {
+  const pattern = CONTENT_NAMES.get(kind);
+  const title = name.normalize('NFKC').replace(/[\s,]/g, '');
+  const subject = title.replace(/^(?:我拍的|我拍到的|相册里的|手机里的|镜头下的|收集的|存下来的)/, '')
+    .replace(/(?:的随手拍|随手拍|的照片|的图片|照片合集|图片合集|相册|合集)$/, '');
+  return pattern !== undefined && (pattern.test(title) || pattern.test(subject));
+}
+
+export function isStructuredTextCategory(name: string): boolean {
+  return hasContentKind(name, 'receipt') || hasContentKind(name, 'order') || hasContentKind(name, 'schedule') ||
+    hasContentKind(name, 'chat') || hasContentKind(name, 'travel');
+}
+
 const DEFAULT_KEYWORDS: Map<string, string[]> = new Map<string, string[]>([
   ['重要信息', [
     '订单号', '订单编号', '订单信息', '订单详情', '订单编码', '交易单号', '支付成功',
@@ -48,6 +87,31 @@ export class CategoryRule {
 }
 
 export function parseCategories(input: string): CategoryRule[] {
+  const rules = readCategoryRules(input);
+  if (rules.length < 2 || rules.length > 8) {
+    throw new Error('请输入 2 到 8 个类别。');
+  }
+  return rules;
+}
+
+export function appendCategoryPreset(input: string, name: string): string {
+  const rules = readCategoryRules(input);
+  const kind = Array.from(CONTENT_NAMES.keys()).find(item => hasContentKind(name, item));
+  if (rules.some(rule => rule.name === name ||
+    (kind !== undefined && rule.useDefaults && hasContentKind(rule.description || rule.name, kind)))) {
+    return input;
+  }
+  if (rules.length >= 8) {
+    throw new Error('最多可以添加 8 个类别。');
+  }
+  const next = input.trim().length > 0 ? input.trimEnd() + '\n' + name : name;
+  if (next.length > 600) {
+    throw new Error('分类说明已达 600 字上限，请先缩短。');
+  }
+  return next;
+}
+
+function readCategoryRules(input: string): CategoryRule[] {
   const rules: CategoryRule[] = [];
   const seen = new Set<string>();
   const items: string[] = [];
@@ -73,17 +137,15 @@ export function parseCategories(input: string): CategoryRule[] {
     if (colon >= 0 && description.length === 0) {
       throw new Error('请补上「' + name + '」的说明，或只输入类别名。');
     }
-    const keywords = chunks.length > 1 ? chunks.slice(1).join('=').split(/[\/／|｜]/) :
+    const structured = chunks.length === 1 && isStructuredTextCategory(description || name);
+    const keywords = chunks.length > 1 ? chunks.slice(1).join('=').split(/[\/／|｜]/) : structured ? [] :
       (description.length > 0 ? [name] : DEFAULT_KEYWORDS.get(name) ?? [name]);
     const clean = Array.from(new Set(keywords.map(keyword => normalize(keyword)).filter(keyword => keyword.length > 0)));
-    if (clean.length === 0) {
+    if (clean.length === 0 && !structured) {
       throw new Error('「' + name + '」需要至少一个可识别的关键词。');
     }
     rules.push(new CategoryRule(name, clean, chunks.length === 1, description));
     seen.add(name);
-  }
-  if (rules.length < 2 || rules.length > 8) {
-    throw new Error('请输入 2 到 8 个类别。');
   }
   return rules;
 }
@@ -102,6 +164,12 @@ export function wallpaperCategory(rules: CategoryRule[], kind: 'anime' | 'portra
   return rules.find(rule => rule.useDefaults && GENERIC_WALLPAPER_NAMES.test(rule.name))?.name ?? '';
 }
 
+export function contentCategory(rules: CategoryRule[], kind: ContentKind): string {
+  const candidates = rules.filter(rule => rule.useDefaults && hasContentKind(rule.description || rule.name, kind));
+  // Multiple names for the same visual type cannot be distinguished by the shared classifier.
+  return candidates.length === 1 ? candidates[0].name : '';
+}
+
 export function isWallpaperCategory(name: string): boolean {
   return ANIME_WALLPAPER_NAMES.test(name) || PORTRAIT_WALLPAPER_NAMES.test(name) ||
     LANDSCAPE_WALLPAPER_NAMES.test(name) || GENERIC_WALLPAPER_NAMES.test(name);
@@ -117,6 +185,14 @@ function normalize(text: string): string {
   return text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}]/gu, '');
 }
 
+export function looksLikeClassSchedule(ocrText: string): boolean {
+  const text = normalize(ocrText);
+  const weekdays = new Set(text.match(/(?:星期|周)[一二三四五六日天]/g) ?? []);
+  const scheduleTitle = /课表|课程表|课程安排|教学安排|考试安排|监考安排/.test(text);
+  const slot = /教室|教学楼|考场|节次|第[0-9一二三四五六七八九十]+节/.test(text);
+  return slot && (weekdays.size >= 2 || (scheduleTitle && weekdays.size >= 1));
+}
+
 export function looksLikeFormulaStrip(ocrText: string): boolean {
   const text = ocrText.normalize('NFKC').replace(/\s/g, '');
   // A small number of ideographs can be stray OCR readings of fraction bars and operators.
@@ -126,11 +202,20 @@ export function looksLikeFormulaStrip(ocrText: string): boolean {
 }
 
 export function matchCategory(ocrText: string, rules: CategoryRule[]): string {
+  const schedule = looksLikeClassSchedule(ocrText);
   const original = ocrText.normalize('NFKC').toLowerCase();
   const text = normalize(original);
   const orderFields = ORDER_FIELDS.filter(group => group.some(field => text.includes(field))).length;
   const hasOrderContext = /订单|下单|交易|收货|配送|物流|发货|运单|实付|应付/.test(text);
   const money = /(?:¥\s*\d+|\d(?:\.\d{1,2})?\s*元|\d+\.\d{2}(?!\d))/.test(original);
+  const heading = normalize(original.trim().split(/\r?\n/).slice(0, 6).join(''));
+  const receipt = money && /发票|收据|购物小票|支付凭证|转账凭证|付款凭证|付款成功|账单详情|receipt|rechnung|rechnr|quittung/.test(heading) &&
+    /金额|合计|税额|付款|支付|商户|交易|总价|total|betrag|vat|mwst|chf/.test(text);
+  const order = hasOrderContext && (orderFields >= 3 || (orderFields >= 2 && money));
+  const chat = /聊天记录|合并转发|以下为聊天记录|群聊名称|对话记录/.test(text) &&
+    /发消息|撤回了一条消息|\d{1,2}:\d{2}/.test(original);
+  const travelTicket = /电子客票|电子登机牌|登机牌|铁路电子客票|电子车票|boardingpass|eticket/.test(text) &&
+    /座位|检票|车厢|车次|航班|登机口|出票|出发|到达|seat|gate|flight/.test(text);
   const mathTerms = MATH_TERMS.filter(term => text.includes(term)).length;
   const hasEquation = /[a-z0-9)）][\t ]*(?:[=≤≥≠]|[+−×÷^])[\t ]*[-−+]?[a-z0-9(（]|[√∠△∫∑]/.test(original);
   const hasQuestion = /已知|求出|求证|解下列|证明|若.{0,32}(则|求)|求.{0,20}(值|角|长|面积|范围)/.test(text);
@@ -222,9 +307,15 @@ export function matchCategory(ocrText: string, rules: CategoryRule[]): string {
       score += Math.min(keyword.length, 8);
     }
     if (rule.useDefaults && rule.description.length === 0 && (rule.name === '重要信息' || rule.name === '信息') &&
-      hasOrderContext &&
-      (orderFields >= 3 || (orderFields >= 2 && money))) {
+      order) {
       score += 4 + orderFields * 2;
+    }
+    const label = rule.description || rule.name;
+    if (rule.useDefaults &&
+      ((receipt && hasContentKind(label, 'receipt')) || (!receipt && order && hasContentKind(label, 'order')) ||
+        (schedule && hasContentKind(label, 'schedule')) || (chat && hasContentKind(label, 'chat')) ||
+        (travelTicket && hasContentKind(label, 'travel')))) {
+      score += 45;
     }
     if (rule.useDefaults && rule.description.length === 0 && rule.name === '信息' &&
       (addressFields || weatherFields || statusFields || bankCard || registration || transcript || timetable || roster || card)) {
@@ -238,13 +329,17 @@ export function matchCategory(ocrText: string, rules: CategoryRule[]): string {
     if (rule.useDefaults && rule.description.length === 0 && credential) {
       score += rule.name === '重要信息' ? 18 : rule.name === '信息' ? 17 : 0;
     }
-    if (rule.useDefaults && rule.description.length === 0 && /^(表情包|聊天表情|梗图)$/.test(rule.name) &&
+    if (rule.useDefaults && hasContentKind(label, 'reaction') &&
       (commentCard || quoteMeme || socialCard || stagedPost || repeatedPunchline || playfulSign)) {
       score += 9;
     }
-    if (rule.useDefaults && rule.description.length === 0 && rule.name === '知识' &&
-      ((mathTerms >= 2 && (hasEquation || hasQuestion)) || (hasEquation && hasQuestion) ||
-        (formulaLines >= 2 && hasMathNotation) || examQuestion || relationLesson || shortFormula)) {
+    const notes = rule.useDefaults && hasContentKind(label, 'notes');
+    const learningEvidence = (mathTerms >= 2 && (hasEquation || hasQuestion)) || (hasEquation && hasQuestion) ||
+      (formulaLines >= 2 && hasMathNotation) || examQuestion || relationLesson || shortFormula;
+    const noteExplanation = /勾股定理|牛顿定律|定义为|基本原理/.test(text) &&
+      /平方和|等于|推导|证明|例如|可得/.test(text);
+    if ((notes && !schedule && (learningEvidence || noteExplanation)) ||
+      (rule.useDefaults && rule.name === '知识' && rule.description.length === 0 && learningEvidence)) {
       score += 8 + Math.min(mathTerms, 4);
     }
     if (score > bestScore) {

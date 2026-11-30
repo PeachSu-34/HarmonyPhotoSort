@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
-import { CategoryRule, REVIEW_CATEGORY } from './CategoryRules';
+import { CategoryRule, hasContentKind, isStructuredTextCategory, looksLikeClassSchedule, REVIEW_CATEGORY } from './CategoryRules';
 import { encodeEmbeddingPassages, encodeEmbeddingText, selectSemanticCategory } from './TextEmbeddingRules';
 
 const TEXT_MODEL = 'photosort_text/bge-small-zh-v1.5.onnx';
@@ -44,6 +44,15 @@ const DESCRIPTIONS: Map<string, string[]> = new Map<string, string[]>([
   [REVIEW_CATEGORY, ['简短且缺少上下文的内容，无从判断用途']]
 ]);
 
+const NOTES_EXAMPLES: string[] = [
+  '课堂笔记：概念、定义和基本原理，整理老师讲授的重点，列出易错点与例题',
+  '数学课记录：函数单调性、极限、导数与积分，公式推导和习题计算过程',
+  '物理化学实验课记录：实验目的、方程式、观测现象、计算和结论',
+  '文科课程笔记：事件背景、时间线、影响、概念辨析和课后总结',
+  '生物和医学课堂记录：结构、功能、机理、示意图和术语解释',
+  '经济学课程笔记：需求、供给、价格、成本、弹性和图形分析'
+];
+
 export class LocalTextSemantic {
   private static runtime?: NativeTextRuntime;
   private static modelLoaded: boolean = false;
@@ -54,6 +63,7 @@ export class LocalTextSemantic {
 
   constructor(rules: CategoryRule[]) {
     this.rules = rules.filter(rule => rule.useDefaults &&
+      !isStructuredTextCategory(rule.description || rule.name) &&
       (rule.description.length > 0 || (rule.name !== '风景' && rule.name !== '壁纸')));
   }
 
@@ -77,8 +87,12 @@ export class LocalTextSemantic {
       embeddings.push(await this.embedTokens(context, tokens));
     }
     const scores = new Map<string, number>();
+    const schedule = looksLikeClassSchedule(text);
     for (const reference of references) {
       const category = reference[0];
+      if (schedule && (category === '知识' || hasContentKind(category, 'notes'))) {
+        continue;
+      }
       const candidates = reference[1];
       let best = -1;
       for (const candidate of candidates) {
@@ -109,7 +123,12 @@ export class LocalTextSemantic {
   private async prepareReferences(context: common.UIAbilityContext): Promise<Map<string, Float32Array[]>> {
     const references = new Map<string, Float32Array[]>();
     for (const rule of this.rules) {
-      const descriptions = rule.description.length > 0 ? [rule.description] : DESCRIPTIONS.get(rule.name) ?? [rule.name];
+      const notes = hasContentKind(rule.description || rule.name, 'notes');
+      const builtIn = notes ? NOTES_EXAMPLES : DESCRIPTIONS.get(rule.name);
+      let descriptions = builtIn ?? [rule.name];
+      if (rule.description.length > 0) {
+        descriptions = notes ? [rule.description].concat(NOTES_EXAMPLES) : [rule.description];
+      }
       const embeddings: Float32Array[] = [];
       for (const description of descriptions) {
         embeddings.push(await this.embed(context, description));

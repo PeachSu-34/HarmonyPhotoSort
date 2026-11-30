@@ -28,15 +28,18 @@ export function isAnimeArtwork(scores: Float32Array): boolean {
 }
 
 export const ANIME_THRESHOLD: number = 0.28;
+const BASE_SCENE_COUNT: number = 43;
+const EXTENDED_SCENE_COUNT: number = 79;
 
 function bestAnime(scores: Float32Array): number {
   const character = Math.max(scores[0], scores[1], scores[2], scores[7], scores[8], scores[9], scores[19],
     scores[21], scores[22], scores[23]);
-  return scores.length === 43 ? Math.max(character, scores[38], scores[39], scores[42]) : character;
+  return scores.length >= BASE_SCENE_COUNT ? Math.max(character, scores[38], scores[39], scores[42]) : character;
 }
 
 export function animeArtworkScore(scores: Float32Array): number {
-  if ((scores.length !== 30 && scores.length !== 43) || scores.some(value => !Number.isFinite(value))) {
+  if ((scores.length !== 30 && scores.length !== BASE_SCENE_COUNT && scores.length !== EXTENDED_SCENE_COUNT) ||
+    scores.some(value => !Number.isFinite(value))) {
     throw new Error('动漫模型输出不正确');
   }
   // Use the strongest anime description so extra prompts do not inflate its score.
@@ -62,8 +65,16 @@ export function matchesAnimeWallpaper(scores: Float32Array, cutoff: number, text
   return score >= cutoff && anime >= photograph + photoMargin && anime > document + 0.35;
 }
 
+export function hasAnimeEvidence(scores: Float32Array): boolean {
+  const competing = Math.max(scores[3], scores[4], scores[5], scores[6], scores[15],
+    scores[30] ?? -Infinity, scores[31] ?? -Infinity, scores[32] ?? -Infinity,
+    scores[33] ?? -Infinity, scores[34] ?? -Infinity, scores[35] ?? -Infinity,
+    scores[40] ?? -Infinity, scores[41] ?? -Infinity);
+  return bestAnime(scores) >= competing;
+}
+
 export function photographicScene(scores: Float32Array): string {
-  if (scores.length !== 43) {
+  if (scores.length < BASE_SCENE_COUNT) {
     return '';
   }
   const portrait = Math.max(scores[30], scores[31], scores[32], scores[40], scores[41]);
@@ -74,6 +85,61 @@ export function photographicScene(scores: Float32Array): string {
     return 'portrait';
   }
   return landscape >= Math.max(portrait, other, scores[3]) + 0.55 ? 'landscape' : '';
+}
+
+export function everydayScene(scores: Float32Array): string {
+  if (scores.length !== EXTENDED_SCENE_COUNT) {
+    return '';
+  }
+  // New captions follow the original TinyCLIP captions in TextEmbedding.cpp.
+  const pet = Math.max(...scores.slice(43, 49));
+  const food = Math.max(scores[78], ...scores.slice(49, 56));
+  const plant = Math.max(...scores.slice(62, 65));
+  const transport = Math.max(...scores.slice(65, 69));
+  const city = Math.max(...scores.slice(69, 72));
+  const other = Math.max(...scores.slice(0, 43), ...scores.slice(56, 62), ...scores.slice(72, 78));
+  const strongest = Math.max(pet, food, plant, transport, city);
+  if (strongest === pet && pet >= Math.max(other, food, plant, transport, city) + 0.65) {
+    return 'pet';
+  }
+  if (strongest === food && food >= Math.max(other, pet, plant, transport, city) + 0.65) {
+    return 'food';
+  }
+  if (strongest === plant && plant >= Math.max(other, pet, food, transport, city) + 0.65) {
+    return 'plant';
+  }
+  if (strongest === transport && transport >= Math.max(other, pet, food, plant, city) + 0.65) {
+    return 'transport';
+  }
+  return strongest === city && city >= Math.max(other, pet, food, plant, transport) + 0.65 ? 'city' : '';
+}
+
+export function isOtherPhoto(scores: Float32Array): boolean {
+  if (scores.length !== EXTENDED_SCENE_COUNT) {
+    return false;
+  }
+  const unrelated = Math.max(...scores.slice(72, 78), scores[56], scores[60], scores[61]);
+  const category = Math.max(...scores.slice(0, 56), ...scores.slice(62, 72), scores[78]);
+  return unrelated >= category + 0.30;
+}
+
+export function everydaySubtype(scores: Float32Array, kind: string): string {
+  if (kind === 'pet') {
+    const cat = scores[43];
+    const dog = scores[44];
+    const rabbit = scores[45];
+    const other = Math.max(scores[46], scores[47], scores[48]);
+    if (cat >= Math.max(dog, rabbit, other) + 0.75) {
+      return 'cat';
+    }
+    if (dog >= Math.max(cat, rabbit, other) + 0.75) {
+      return 'dog';
+    }
+    return rabbit >= Math.max(cat, dog, other) + 0.75 ? 'rabbit' : '';
+  }
+  return kind === 'food' && scores[52] >=
+    Math.max(scores[49], scores[50], scores[51], scores[53], scores[54], scores[55], scores[78]) + 0.50 ?
+    'dessert' : '';
 }
 
 export function hasSoftEdges(rgba: Uint8Array, side: number): boolean {
