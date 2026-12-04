@@ -79,6 +79,18 @@
     {
       "name": "move_notice_icon_glow",
       "value": "#C25AF5A3"
-    }
+    },
+    { "name": "hero_start", "value": "#1E3C35" },
+    { "name": "hero_end", "value": "#1B2A37" },
+    { "name": "icon_glow", "value": "#5534EC91" },
+    { "name": "accent_shadow", "value": "#33A7E4D4" },
+    { "name": "bar_shadow", "value": "#80000000" },
+    { "name": "review_text", "value": "#F2C46D" },
+    { "name": "review_surface", "value": "#3D3220" },
+    { "name": "step_idle", "value": "#2E4742" },
+    { "name": "feedback_card_start", "value": "#1A2A36" },
+    { "name": "feedback_card_end", "value": "#1C302B" },
+    { "name": "feedback_border", "value": "#46688C" },
+    { "name": "success_text", "value": "#8FE3BF" }
   ]
 }

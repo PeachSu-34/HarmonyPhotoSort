@@ -20,6 +20,8 @@ const STORE_DETAIL: string = 'appgallery.huawei.com/app/detail?id=cn.photosort.h
 const IMAGE_PRESETS: string[] = ['真人', '风景', '动漫', '表情包', '课堂笔记', '动漫壁纸',
   '宠物', '美食', '花草植物', '交通工具', '城市建筑'];
 const TEXT_PRESETS: string[] = ['信息', '重要信息', '知识', '票据账单', '订单物流', '课表', '聊天截图', '车票行程'];
+const GROUP_DOTS: string[] = ['#2BB39A', '#5B8DEF', '#F29E4C', '#B27CEB', '#E86A92', '#3FB5D9', '#8BBF4A'];
+const STEP_LABELS: string[] = ['选图', '设分类', '整理归档'];
 
 class PhotoGroup {
   readonly name: string;
@@ -62,6 +64,71 @@ struct PhotoPreviewSlide {
   }
 }
 
+@Component
+struct ClassificationRunner {
+  @Prop done: number;
+  @Prop total: number;
+  @Prop @Watch('finishChanged') finished: boolean = false;
+  @State private trackWidth: number = 0;
+  @State private celebrating: boolean = false;
+  @State private sweep: number = -30;
+
+  private finishChanged(): void {
+    if (this.finished) {
+      this.celebrating = true;
+      this.sweep = -30;
+      this.getUIContext().animateTo({ duration: 1000, curve: Curve.Linear }, () => {
+        this.sweep = this.trackWidth + 30;
+      });
+    } else {
+      this.celebrating = false;
+      this.sweep = -30;
+    }
+  }
+
+  build() {
+    Column() {
+      Row() {
+        if (this.finished && !this.celebrating) {
+          Image($r('app.media.runner_finish_4')).width(62).height(62)
+        } else {
+          ImageAnimator().images(this.finished ? [
+            { src: $r('app.media.runner_finish_1'), duration: 250 },
+            { src: $r('app.media.runner_finish_2'), duration: 400 },
+            { src: $r('app.media.runner_finish_4'), duration: 350 }
+          ] : [
+            { src: $r('app.media.runner_run_1') },
+            { src: $r('app.media.runner_run_2') },
+            { src: $r('app.media.runner_run_3') },
+            { src: $r('app.media.runner_run_4') }
+          ])
+            .width(62).height(62).duration(this.finished ? 1000 : 600)
+            .iterations(this.finished ? 1 : -1).state(AnimationStatus.Running)
+            .fillMode(FillMode.Forwards)
+            .onFinish(() => { if (this.finished) { this.celebrating = false; } })
+        }
+      }
+      .translate({ x: Math.max(0, this.trackWidth - 62) *
+        (this.finished ? 1 : Math.min(1, this.done / Math.max(1, this.total))) })
+      .animation({ duration: 240, curve: Curve.EaseOut }).accessibilityLevel('no')
+      Stack({ alignContent: Alignment.Start }) {
+        Progress({ value: this.finished ? this.total : this.done, total: Math.max(1, this.total),
+          type: ProgressType.Linear })
+          .width('100%').color($r('app.color.accent')).backgroundColor($r('app.color.step_idle'))
+          .style({ strokeWidth: 8, strokeRadius: 4 })
+        if (this.finished && this.celebrating) {
+          Row({ space: 4 }) {
+            ForEach([0, 1, 2], (index: number) => {
+              Column().width(3).height(14).backgroundColor('#B8F4D5').rotate({ angle: 28 })
+            })
+          }.translate({ x: this.sweep }).accessibilityLevel('no')
+        }
+      }.height(8).borderRadius(4).clip(true).width('100%')
+    }.width('100%').alignItems(HorizontalAlign.Start)
+      .onAreaChange((_oldArea, area) => { this.trackWidth = Number(area.width); })
+  }
+}
+
 @Entry
 @Component
 struct Index {
@@ -74,9 +141,14 @@ struct Index {
   @State private regroupHistory: RegroupUndo[] = [];
   @State private albumReadUnavailable: boolean = false;
   @State private albumWriteUnavailable: boolean = false;
+  @State private archiving: boolean = false;
+  @State private archiveDone: number = 0;
+  @State private archiveTotal: number = 0;
+  @State private archiveStage: string = '';
   @State private busy: boolean = false;
   @State private progressDone: number = 0;
   @State private classifying: boolean = false;
+  @State private classificationFinished: boolean = false;
   @State private previewPosition: number = 0;
   @State private previewTotal: number = 0;
   @State private previewVisible: boolean = false;
@@ -99,6 +171,7 @@ struct Index {
   @State private archivedBannerCount: number = 0;
   @State private moveDeleteNoticeCount: number = 0;
   @State private feedback: string = '';
+  @State private heroShown: boolean = false;
   private feedbackTimer: number = -1;
   private permissionSettingsPending: Permissions | undefined = undefined;
   private rows: PhotoRows = new PhotoRows();
@@ -177,6 +250,7 @@ struct Index {
         this.getUIContext().animateTo({ duration: 170, curve: Curve.EaseOut }, () => {
           this.selectedUris = picked;
           this.groups = [];
+          this.classificationFinished = false;
           this.regroupHistory = [];
           this.clearSelection();
           this.refreshRows();
@@ -195,6 +269,7 @@ struct Index {
     this.busy = true;
     try {
       const rules = parseCategories(this.categoryInput);
+      this.classificationFinished = false;
       this.progressDone = 0;
       this.revealRequest++;
       this.classifying = true;
@@ -299,6 +374,7 @@ struct Index {
       this.status = '已完成分组，' + reviewCount + ' 张待确认。 (ﾉ◕ヮ◕)ﾉ'
         + (unreadable > 0 ? '\n有 ' + unreadable + ' 张图片无法读取文字，可在预览中手动分组。 (｡•́ᴗ•̀｡)' : '')
         + (semanticFailed ? '\n文字语义识别暂不可用，本次已使用关键词规则。 (•̀ᴗ•́)و' : '');
+      this.classificationFinished = true;
       this.revealResults();
     } catch (error) {
       this.showError('分类设置', error as BusinessError);
@@ -697,6 +773,10 @@ struct Index {
       this.albumSheetVisible = false;
       const context = this.context();
       const helper = photoAccessHelper.getPhotoAccessHelper(context);
+      this.archiveTotal = groups.reduce((sum, group) => sum + (allGroups ? group.uris.length : selected.length), 0);
+      this.archiveDone = 0;
+      this.archiving = true;
+      this.archiveStage = '正在准备归档';
       const batchUris = this.selectedUris.slice();
       const completed = new Set<string>();
       const cleanup = new Map<string, string>();
@@ -706,10 +786,12 @@ struct Index {
       let total = 0;
       for (const group of groups) {
         const uris = allGroups ? group.uris : selected;
+        const preparedBefore = total;
         total += uris.length;
+        this.archiveStage = '正在复制并校验 · ' + group.name;
         const album = this.albums[this.albumIndex(group.name)];
         const result = await this.existingAlbums.prepareMove(helper, album,
-          uris, batchUris, context);
+          uris, batchUris, context, (count: number) => { this.archiveDone = preparedBefore + count; });
         result.confirmed.forEach(uri => { completed.add(uri); });
         alreadyInTarget += result.confirmed.size;
         result.copiedAndVerified.forEach((assetUri, uri) => {
@@ -720,6 +802,7 @@ struct Index {
           issue = result.issue;
         }
       }
+      this.archiveStage = '正在复核目标副本';
       const verified = Array.from(cleanup.keys());
       for (let offset = 0; offset < verified.length; offset += 300) {
         const pendingOriginals = verified.slice(offset, offset + 300);
@@ -746,6 +829,7 @@ struct Index {
           continue;
         }
         try {
+          this.archiveStage = '等待系统确认完成移动';
           await this.showMoveDeleteNotice(assetUris.length);
           await photoAccessHelper.MediaAssetChangeRequest.deleteAssets(context, assetUris);
           originals.forEach(uri => { completed.add(uri); });
@@ -774,6 +858,7 @@ struct Index {
       this.showFeedback(this.status);
     } finally {
       this.moveDeleteNoticeCount = 0;
+      this.archiving = false;
       this.busy = false;
     }
   }
@@ -866,6 +951,33 @@ struct Index {
   }
 
 
+  private currentStep(): number {
+    if (this.selectedUris.length === 0) {
+      return 1;
+    }
+    return this.groups.length === 0 ? 2 : 3;
+  }
+
+  private groupDot(name: string): ResourceColor {
+    if (name === REVIEW_CATEGORY) {
+      return $r('app.color.review_text');
+    }
+    if (name === TRASH_CATEGORY) {
+      return $r('app.color.danger_text');
+    }
+    const index = this.groups.findIndex(group => group.name === name);
+    return GROUP_DOTS[Math.max(0, index) % GROUP_DOTS.length];
+  }
+
+  private categoryCount(): number {
+    return this.categoryInput.split('\n').filter(line => line.trim().length > 0).length;
+  }
+
+  private progressPercent(): number {
+    const total = this.selectedUris.length;
+    return total > 0 ? Math.round(this.progressDone * 100 / total) : 0;
+  }
+
   private openPhotoPreview(uri: string): void {
     if (this.previewTotal > 0) {
       return;
@@ -887,15 +999,17 @@ struct Index {
     Column() {
       Row() {
         Text((this.previewPosition + 1) + ' / ' + this.previewTotal)
-          .fontSize(14).fontColor('#DDDDDD').accessibilityDescription('当前照片和总张数')
+          .fontSize(14).fontColor('#EEEEEE').accessibilityDescription('当前照片和总张数')
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 }).borderRadius(16).backgroundColor('#2BFFFFFF')
         Blank()
         Button('关闭')
-          .height(44).padding({ left: 20, right: 20 })
-          .backgroundColor('#333333').fontColor(Color.White)
+          .height(44).padding({ left: 20, right: 20 }).borderRadius(22)
+          .backgroundColor('#33FFFFFF').fontColor(Color.White)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => { this.previewVisible = false; })
       }
       .justifyContent(FlexAlign.End).width('100%')
-      .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+      .padding({ left: 16, right: 16, top: 10, bottom: 10 })
 
       Swiper() {
         LazyForEach(this.previewRows, (row: PhotoRow) => {
@@ -913,16 +1027,27 @@ struct Index {
   groupHeader(row: PhotoRow) {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
-        Text(row.group).fontSize(18).fontWeight(FontWeight.Bold)
+        Row().width(10).height(10).borderRadius(5).backgroundColor(this.groupDot(row.group))
+          .accessibilityLevel('no')
+        Text(row.group).fontSize(18).fontWeight(FontWeight.Bold).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
           .fontColor(row.group === TRASH_CATEGORY ? $r('app.color.danger_text') : $r('app.color.main_text'))
-        Text(row.count + ' 张').fontSize(13).fontColor($r('app.color.secondary_text'))
-          .padding({ left: 8, right: 8, top: 4, bottom: 4 }).borderRadius(12).backgroundColor($r('app.color.summary'))
+        Text(row.count + ' 张').fontSize(13).flexShrink(0)
+          .fontColor(row.group === REVIEW_CATEGORY && row.count > 0 ? $r('app.color.review_text') :
+            $r('app.color.secondary_text'))
+          .padding({ left: 9, right: 9, top: 4, bottom: 4 }).borderRadius(12)
+          .backgroundColor(row.group === REVIEW_CATEGORY && row.count > 0 ? $r('app.color.review_surface') :
+            $r('app.color.summary'))
         Blank()
         if (row.group !== TRASH_CATEGORY) {
-          Button(this.selectionGroup === row.group ? '结束多选' : '多选').fontSize(13)
+          Button(this.selectionGroup === row.group ? '结束多选' : '多选').fontSize(13).flexShrink(0)
+            .height(36).padding({ left: 14, right: 14 }).borderRadius(18)
             .enabled(!this.busy && this.movingUri.length === 0)
-            .backgroundColor($r('app.color.summary')).fontColor($r('app.color.main_text'))
-            .border({ width: 1, color: $r('app.color.outline') })
+            .backgroundColor(this.selectionGroup === row.group ? $r('app.color.accent') : $r('app.color.panel'))
+            .fontColor(this.selectionGroup === row.group ? $r('app.color.on_accent') : $r('app.color.main_text'))
+            .border({ width: 1, color: this.selectionGroup === row.group ? $r('app.color.accent') : $r('app.color.outline') })
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .responseRegion({ x: 0, y: -4, width: '100%', height: 44 })
             .onClick(() => {
               const next = this.selectionGroup === row.group ? '' : row.group;
               this.getUIContext().animateTo({ duration: 140, curve: Curve.EaseOut }, () => {
@@ -937,32 +1062,38 @@ struct Index {
         Text('手动归入后确认删除，原照片会进入系统「最近删除」。 ( •̀ ᴗ •́ )')
           .fontSize(13).fontColor($r('app.color.secondary_text'))
         if (row.count > 0) {
-          Button('打开系统图库').fontSize(13).height(40).enabled(!this.busy)
+          Button('打开系统图库').fontSize(13).height(40).borderRadius(20).enabled(!this.busy)
             .backgroundColor($r('app.color.summary')).fontColor($r('app.color.main_text'))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
             .onClick(() => { void this.openGallery('请在系统图库中核对并删除对应原照片。 (｡･ᴗ･｡)'); })
         }
-      } else if (this.selectionGroup.length === 0 && row.count > 0) {
+      } else if (row.group === REVIEW_CATEGORY && this.selectionGroup.length === 0 && row.count > 1) {
+        Text('点「多选」可一次给多张换组。 (•ᴗ•)').fontSize(13).fontColor($r('app.color.review_text'))
+      }
+      if (row.group !== TRASH_CATEGORY && this.selectionGroup.length === 0 && row.count > 0) {
         Row({ space: 8 }) {
           if (this.albumNames.length > 0) {
             Select(this.albumNames.map(name => ({ value: name } as SelectOption)))
               .selected(this.albumIndex(row.group)).value(this.selectedAlbumName(row.group)).layoutWeight(1)
               .enabled(!this.busy).onSelect(index => { this.setAlbumTarget(row.group, index); })
           }
-          Button('整组归档').fontSize(13).enabled(!this.busy && this.movingUri.length === 0)
+          Button('整组归档').fontSize(13).height(40).padding({ left: 16, right: 16 }).borderRadius(20)
+            .enabled(!this.busy && this.movingUri.length === 0)
             .backgroundColor($r('app.color.summary')).fontColor($r('app.color.main_text'))
             .border({ width: 1, color: $r('app.color.outline') })
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
             .onClick(() => { this.openArchivePicker(row.group); })
         }
         .width('100%')
       }
     }
-    .padding({ top: 15, bottom: 5, left: 4, right: 4 }).width('100%')
+    .padding({ top: 18, bottom: 6, left: 4, right: 4 }).width('100%')
     .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
   thumbnail(row: PhotoRow) {
-    Image(row.uri).width(66).height(66).objectFit(ImageFit.Cover).borderRadius(12)
+    Image(row.uri).width(66).height(66).objectFit(ImageFit.Cover).borderRadius(14)
       .draggable(false).accessibilityLevel('no')
   }
 
@@ -992,6 +1123,7 @@ struct Index {
       .border({ width: 1, color: this.checkedUris.includes(row.uri) ? $r('app.color.accent') : $r('app.color.outline') })
       .focusable(true).accessibilityGroup(true).accessibilityText('选择照片')
       .accessibilityChecked(this.checkedUris.includes(row.uri))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
       .onClick(() => {
         if (!this.busy) {
           this.getUIContext().animateTo({ duration: 115, curve: Curve.EaseOut }, () => {
@@ -1004,7 +1136,8 @@ struct Index {
         Button({ type: ButtonType.Normal, stateEffect: true }) {
           this.thumbnail(row)
         }
-        .width(66).height(66).padding(0).borderRadius(12).backgroundColor(Color.Transparent)
+        .width(66).height(66).padding(0).borderRadius(14).backgroundColor(Color.Transparent)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
         .accessibilityText('查看大图').onClick(() => { this.openPhotoPreview(row.uri); })
         Column({ space: 5 }) {
           Select(this.groups.map(group => ({ value: group.name } as SelectOption)))
@@ -1019,48 +1152,125 @@ struct Index {
       .width('100%').constraintSize({ minHeight: 88 }).padding(10).borderRadius(18)
       .backgroundColor($r('app.color.panel')).border({ width: 1, color: $r('app.color.outline') })
       .opacity(this.movingUri === row.uri ? 0 : 1)
-      .translate({ x: this.movingUri === row.uri ? -12 : 0 })
+      .translate({ x: this.movingUri === row.uri ? 16 : 0 })
+      .scale({ x: this.movingUri === row.uri ? 0.97 : 1, y: this.movingUri === row.uri ? 0.97 : 1 })
     }
+  }
+
+  @Builder
+  stepPill(index: number) {
+    Row({ space: 6 }) {
+      Text(this.currentStep() > index ? '✓' : String(index))
+        .fontSize(12).fontWeight(FontWeight.Bold).width(20).height(20).borderRadius(10)
+        .textAlign(TextAlign.Center)
+        .fontColor(this.currentStep() >= index ? $r('app.color.on_accent') : $r('app.color.secondary_text'))
+        .backgroundColor(this.currentStep() >= index ? $r('app.color.accent') : $r('app.color.step_idle'))
+      Text(STEP_LABELS[index - 1]).fontSize(13).maxLines(1)
+        .fontWeight(this.currentStep() === index ? FontWeight.Medium : FontWeight.Normal)
+        .fontColor(this.currentStep() >= index ? $r('app.color.main_text') : $r('app.color.secondary_text'))
+    }
+    .padding({ left: 7, right: 11, top: 6, bottom: 6 }).borderRadius(16)
+    .backgroundColor(this.currentStep() === index ? $r('app.color.panel') : Color.Transparent)
+    .animation({ duration: 220, curve: Curve.FastOutSlowIn })
+    .accessibilityGroup(true)
+    .accessibilityText('第' + index + '步，' + STEP_LABELS[index - 1] + (this.currentStep() === index ? '，当前步骤' : ''))
+  }
+
+  @Builder
+  stepGuide() {
+    Row() {
+      this.stepPill(1)
+      Text('›').fontSize(16).fontColor($r('app.color.secondary_text')).accessibilityLevel('no')
+      this.stepPill(2)
+      Text('›').fontSize(16).fontColor($r('app.color.secondary_text')).accessibilityLevel('no')
+      this.stepPill(3)
+    }
+    .width('100%').justifyContent(FlexAlign.SpaceBetween)
   }
 
   @Builder
   controls() {
       Column({ space: 12 }) {
-        Row({ space: 14 }) {
-          Column({ space: 5 }) {
-            Text($r('app.string.EntryAbility_label')).fontSize(26).fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.main_text'))
-            Text('图片批量分组，让大家轻松选中！(๑˃̵ᴗ˂̵)！')
-              .fontSize(14).fontColor($r('app.color.secondary_text'))
+        Column({ space: 14 }) {
+          Row({ space: 14 }) {
+            Column({ space: 6 }) {
+              Text($r('app.string.EntryAbility_label')).fontSize(28).fontWeight(FontWeight.Bold)
+                .fontColor($r('app.color.main_text'))
+              Text('让图片归类，不再成为一种负担 (๑˃̵ᴗ˂̵)و')
+                .fontSize(14).fontColor($r('app.color.secondary_text'))
+            }
+            .alignItems(HorizontalAlign.Start).layoutWeight(1)
+            Image($r('app.media.photosort_icon'))
+              .width(this.groups.length === 0 ? 72 : 56).aspectRatio(1).borderRadius(20).draggable(false)
+              .border({ width: 2, color: $r('app.color.panel') })
+              .shadow({ radius: 16, color: $r('app.color.icon_glow'), offsetY: 4 })
+              .animation({ duration: 240, curve: Curve.FastOutSlowIn })
+              .accessibilityLevel('no')
           }
-          .alignItems(HorizontalAlign.Start).layoutWeight(1)
-          Image($r('app.media.photosort_icon'))
-            .width(this.groups.length === 0 ? 72 : 58).aspectRatio(1).borderRadius(20).draggable(false)
-            .border({ width: 2, color: $r('app.color.panel') }).accessibilityLevel('no')
+          .width('100%')
+          this.stepGuide()
         }
-        .width('100%').padding(16).borderRadius(22).backgroundColor($r('app.color.summary'))
+        .width('100%').padding({ left: 18, right: 18, top: 18, bottom: 12 }).borderRadius(24)
+        .linearGradient({ angle: 135, colors: [[$r('app.color.hero_start'), 0], [$r('app.color.hero_end'), 1]] })
         .border({ width: 1, color: $r('app.color.outline') })
-        Column({ space: 8 }) {
-          Text(this.classifying ?
-            '正在离线分类 · ' + this.progressDone + ' / ' + this.selectedUris.length + ' (ง •̀_•́)ง' : this.status)
-            .fontSize(15).fontColor($r('app.color.main_text')).width('100%')
-          if (this.classifying) {
-            Progress({ value: this.progressDone, total: this.selectedUris.length, type: ProgressType.Linear })
-              .width('100%').color($r('app.color.accent'))
-            Text('你可以去做自己的事，软件会在后台自动运行！ (๑•̀ᴗ-)✧\n若系统暂停后台运行，返回后会继续。')
-              .fontSize(13).fontColor($r('app.color.secondary_text')).width('100%')
+        .opacity(this.heroShown ? 1 : 0).translate({ y: this.heroShown ? 0 : 10 })
+        .onAppear(() => {
+          if (!this.heroShown) {
+            this.getUIContext().animateTo({ duration: 320, curve: Curve.FastOutSlowIn }, () => {
+              this.heroShown = true;
+            });
           }
+        })
+        Row({ space: 12 }) {
+          Row().width(4).borderRadius(2).backgroundColor($r('app.color.accent')).alignSelf(ItemAlign.Stretch)
+            .constraintSize({ minHeight: 22 }).accessibilityLevel('no')
+          Column({ space: 8 }) {
+            Row({ space: 8 }) {
+              Text(this.classifying ? '正在离线分类 · ' + this.progressDone + ' / ' + this.selectedUris.length +
+                ' (ง •̀_•́)ง' : this.status)
+                .fontSize(15).fontColor($r('app.color.main_text')).layoutWeight(1)
+              if (this.classifying) {
+                Text(this.progressPercent() + '%').fontSize(14).fontWeight(FontWeight.Bold)
+                  .fontColor($r('app.color.accent'))
+              }
+            }
+            .width('100%').alignItems(VerticalAlign.Top)
+            if (this.classifying || this.classificationFinished) {
+              ClassificationRunner({ done: this.progressDone, total: Math.max(1, this.progressDone, this.selectedUris.length), finished: this.classificationFinished })
+              Text('你可以去做自己的事，软件会在后台自动运行！ (๑•̀ᴗ-)✧\n若系统暂停后台运行，返回后会继续。')
+                .fontSize(13).fontColor($r('app.color.secondary_text')).width('100%')
+            }
+          }
+          .layoutWeight(1)
         }
-        .width('100%').padding(15).backgroundColor($r('app.color.summary')).borderRadius(16)
+        .width('100%').padding({ left: 12, right: 15, top: 14, bottom: 14 })
+        .backgroundColor($r('app.color.panel')).borderRadius(18)
+        .border({ width: 1, color: $r('app.color.outline') })
+        .alignItems(VerticalAlign.Top)
         if (this.smokeStatus.length > 0) {
           Text(this.smokeStatus).fontSize(14).fontColor($r('app.color.secondary_text'))
         }
+        if (this.selectedUris.length > 0) {
+          Button(this.groups.length === 0 ? '开始离线分类' : '重新分类').enabled(!this.busy)
+            .width('100%').height(50).borderRadius(25).fontSize(16).fontWeight(FontWeight.Medium)
+            .backgroundColor($r('app.color.accent')).fontColor($r('app.color.on_accent'))
+            .shadow({ radius: 14, color: $r('app.color.accent_shadow'), offsetY: 5 })
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+            .onClick(() => { this.classify(); })
+        }
         Button(this.selectedUris.length === 0 ? '从系统图库选图' : '重新选图')
-          .enabled(!this.busy).width('100%').backgroundColor($r('app.color.accent'))
-          .fontColor($r('app.color.on_accent'))
+          .enabled(!this.busy).width('100%').height(50).borderRadius(25)
+          .fontSize(16).fontWeight(FontWeight.Medium)
+          .backgroundColor(this.selectedUris.length === 0 ? $r('app.color.accent') : $r('app.color.panel'))
+          .fontColor(this.selectedUris.length === 0 ? $r('app.color.on_accent') : $r('app.color.main_text'))
+          .border({ width: this.selectedUris.length === 0 ? 0 : 1, color: $r('app.color.outline') })
+          .shadow({ radius: this.selectedUris.length === 0 ? 14 : 0, color: $r('app.color.accent_shadow'),
+            offsetY: this.selectedUris.length === 0 ? 5 : 0 })
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
           .onClick(() => { this.choosePhotos(); })
         Button('隐私说明', { type: ButtonType.Normal }).height(40).backgroundColor(Color.Transparent)
-          .fontColor($r('app.color.main_text')).onClick(() => {
+          .fontSize(14).fontColor($r('app.color.secondary_text')).borderRadius(20)
+          .onClick(() => {
             this.getUIContext().showAlertDialog({
               title: '隐私说明',
               message: '应用对你通过系统选图器选中的照片进行离线分类，照片和识别文字不会上传。读取已有相册需要图库读权限，归档到指定相册和删除原图需要图库写权限。当前分类结果保存在内存中，应用退出后清除。',
@@ -1071,14 +1281,21 @@ struct Index {
           Column({ space: 10 }) {
             if (this.groups.length === 0 && this.selectedUris.length < BATCH_LIMIT) {
               Button('追加照片 · 已选 ' + this.selectedUris.length + ' / ' + BATCH_LIMIT)
-                .enabled(!this.busy).width('100%').backgroundColor($r('app.color.summary'))
-                .fontColor($r('app.color.main_text')).onClick(() => { this.choosePhotos(true); })
+                .enabled(!this.busy).width('100%').height(44).borderRadius(22)
+                .backgroundColor($r('app.color.summary')).fontColor($r('app.color.main_text'))
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+                .onClick(() => { this.choosePhotos(true); })
             }
-            Text('分类设置').fontSize(18).fontWeight(FontWeight.Bold).fontColor($r('app.color.main_text'))
+            Row({ space: 8 }) {
+              Text('分类设置').fontSize(18).fontWeight(FontWeight.Bold).fontColor($r('app.color.main_text'))
+              Text(this.categoryCount() + ' 类').fontSize(12).fontColor($r('app.color.secondary_text'))
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 }).borderRadius(10)
+                .backgroundColor($r('app.color.summary'))
+            }
             TextArea({ text: this.categoryInput, placeholder: '每行一个类别' })
               .constraintSize({ minHeight: 128 }).enabled(!this.busy).maxLength(600)
               .fontColor($r('app.color.main_text')).backgroundColor($r('app.color.field'))
-              .border({ width: 1, color: $r('app.color.outline') }).borderRadius(14)
+              .border({ width: 1, color: $r('app.color.outline') }).borderRadius(16)
               .onChange(value => { this.categoryInput = value; })
             Text('每行一类。可加说明，如「知识：数学题」。 (๑•ᴗ•๑)')
               .fontSize(13).fontColor($r('app.color.secondary_text'))
@@ -1086,17 +1303,21 @@ struct Index {
             this.categoryPresets('按图片中的文字判断', TEXT_PRESETS)
             Text('自定义类别可写成「饭饭：美食」。带具体条件的说明主要参考图片里的文字。 (｡◕‿◕｡)')
               .fontSize(13).fontColor($r('app.color.secondary_text'))
-            Button('开始离线分类').enabled(!this.busy).width('100%').backgroundColor($r('app.color.accent'))
-              .fontColor($r('app.color.on_accent')).onClick(() => { this.classify(); })
+            Button(this.groups.length === 0 ? '开始离线分类' : '重新分类').enabled(!this.busy)
+              .width('100%').height(50).borderRadius(25).fontSize(16).fontWeight(FontWeight.Medium)
+              .backgroundColor($r('app.color.accent')).fontColor($r('app.color.on_accent'))
+              .shadow({ radius: 14, color: $r('app.color.accent_shadow'), offsetY: 5 })
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+              .onClick(() => { this.classify(); })
           }
-          .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 8 })))
-          .padding(14).width('100%').alignItems(HorizontalAlign.Start)
-          .borderRadius(18).backgroundColor($r('app.color.panel'))
+          .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 10 })))
+          .padding(16).width('100%').alignItems(HorizontalAlign.Start)
+          .borderRadius(22).backgroundColor($r('app.color.panel'))
           .border({ width: 1, color: $r('app.color.outline') })
         }
       }
       .alignItems(HorizontalAlign.Start)
-      .padding({ top: 20, bottom: 6 }).width('100%')
+      .padding({ top: 16, bottom: 6 }).width('100%')
   }
 
   @Builder
@@ -1105,9 +1326,11 @@ struct Index {
       Text(title).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.secondary_text'))
       Flex({ wrap: FlexWrap.Wrap }) {
         ForEach(names, (name: string) => {
-          Button(name).fontSize(13).constraintSize({ minHeight: 44 })
-            .padding({ left: 12, right: 12 }).margin({ right: 6, bottom: 6 })
-            .backgroundColor($r('app.color.summary')).fontColor($r('app.color.main_text'))
+          Button('+ ' + name).fontSize(13).constraintSize({ minHeight: 40 })
+            .padding({ left: 12, right: 14 }).margin({ right: 6, bottom: 6 }).borderRadius(20)
+            .backgroundColor($r('app.color.field')).fontColor($r('app.color.main_text'))
+            .border({ width: 1, color: $r('app.color.outline') })
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
             .accessibilityText('添加分类' + name).enabled(!this.busy)
             .onClick(() => { this.addCategoryPreset(name); })
         }, (name: string) => name)
@@ -1118,15 +1341,17 @@ struct Index {
   @Builder
   feedbackLink(label: string, accessibilityLabel: string, open: () => void) {
     Row() {
-      Text(label).fontSize(14).fontColor($r('app.color.feedback_link')).textAlign(TextAlign.Center)
+      Text(label).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.feedback_link'))
+        .textAlign(TextAlign.Center).decoration({ type: TextDecorationType.Underline, color: $r('app.color.feedback_border') })
         .enabled(!this.busy).focusable(true).accessibilityRole(AccessibilityRoleType.HYPERLINK)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
         .accessibilityText(accessibilityLabel).onClick(open)
     }
-    .justifyContent(FlexAlign.Center).width('100%').constraintSize({ minHeight: 56 })
-    .padding({ left: 16, right: 16, top: 14, bottom: 14 }).borderRadius(14)
-    .backgroundColor($r('app.color.summary'))
-    .border({ width: 1.5, color: $r('app.color.accent') })
-    .shadow({ radius: 8, color: $r('app.color.outline'), offsetY: 3 })
+    .justifyContent(FlexAlign.Center).width('100%').constraintSize({ minHeight: 60 })
+    .padding({ left: 18, right: 18, top: 16, bottom: 16 }).borderRadius(20)
+    .linearGradient({ angle: 120, colors: [[$r('app.color.feedback_card_start'), 0], [$r('app.color.feedback_card_end'), 1]] })
+    .border({ width: 1.5, color: $r('app.color.feedback_border') })
+    .shadow({ radius: 12, color: $r('app.color.bar_shadow'), offsetY: 4 })
   }
 
   @Builder
@@ -1143,20 +1368,24 @@ struct Index {
         }
         .layoutWeight(1)
       }
-      .width('100%').padding(12).borderRadius(16).backgroundColor($r('app.color.summary'))
+      .width('100%').padding(14).borderRadius(20)
+      .linearGradient({ angle: 135, colors: [[$r('app.color.hero_start'), 0], [$r('app.color.hero_end'), 1]] })
       if (this.albumNames.length > 0) {
         Select(this.albumNames.map(name => ({ value: name } as SelectOption)))
           .selected(this.albumIndex(this.archiveGroup || this.selectionGroup))
           .value(this.selectedAlbumName(this.archiveGroup || this.selectionGroup)).width('100%').enabled(!this.busy)
           .onSelect(index => { this.setAlbumTarget(this.archiveGroup || this.selectionGroup, index); })
-        Button('移动到目标相册').width('100%').height(48)
+        Button('移动到目标相册').width('100%').height(50).borderRadius(25).fontSize(16).fontWeight(FontWeight.Medium)
           .enabled(!this.busy && this.albumIndex(this.archiveGroup || this.selectionGroup) >= 0)
           .backgroundColor($r('app.color.accent')).fontColor($r('app.color.on_accent'))
+          .shadow({ radius: 14, color: $r('app.color.accent_shadow'), offsetY: 5 })
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
           .onClick(() => { void this.archiveToExisting(false); })
       } else {
         Button(this.needsAlbumReadPermission ? '重试读取相册' : '读取已有相册')
-          .width('100%').height(44).enabled(!this.busy)
+          .width('100%').height(44).borderRadius(22).enabled(!this.busy)
           .backgroundColor($r('app.color.summary')).fontColor($r('app.color.main_text'))
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
           .onClick(() => { void this.loadExistingAlbums(); })
         this.albumReadPermissionHelp()
       }
@@ -1165,11 +1394,13 @@ struct Index {
           .fontSize(14).fontColor($r('app.color.secondary_text')).width('100%')
       }
       Text('移动会先校验目标副本，再将原图放入「最近删除」。系统的“删除”确认是完成移动的最后一步。 ( •̀ω•́ )')
-        .fontSize(14).fontColor($r('app.color.secondary_text')).width('100%')
+        .fontSize(13).fontColor($r('app.color.secondary_text')).width('100%')
+        .padding(12).borderRadius(14).backgroundColor($r('app.color.field'))
       if (this.archiveGroup.length === 0 && this.checkedUris.length > 0) {
         Button('删除已选 · ' + this.checkedUris.length)
-          .width('100%').height(44).enabled(!this.busy)
+          .width('100%').height(44).borderRadius(22).enabled(!this.busy)
           .backgroundColor($r('app.color.danger_surface')).fontColor($r('app.color.danger_text'))
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
           .onClick(() => { this.confirmTrashUris(this.archiveUris()); })
       }
       this.albumPermissionActions()
@@ -1188,7 +1419,7 @@ struct Index {
   @Builder
   albumPermissionActions() {
     if (this.needsAlbumReadPermission) {
-      Button('允许读取相册').width('100%').height(44).enabled(!this.busy)
+      Button('允许读取相册').width('100%').height(44).borderRadius(22).enabled(!this.busy)
         .backgroundColor($r('app.color.summary')).fontColor($r('app.color.main_text'))
         .onClick(() => { void this.openAlbumPermissionSettings(ALBUM_READ_PERMISSION); })
     }
@@ -1199,7 +1430,7 @@ struct Index {
     if (this.needsTrashPermission) {
       Text('保存目标副本、将原图移入最近删除，需要图库修改权限。 (｡•̀ ω •́｡)')
         .fontSize(13).fontColor($r('app.color.secondary_text')).width('100%')
-      Button('允许保存和移动照片').width('100%').height(44).enabled(!this.busy)
+      Button('允许保存和移动照片').width('100%').height(44).borderRadius(22).enabled(!this.busy)
         .backgroundColor($r('app.color.summary')).fontColor($r('app.color.main_text'))
         .onClick(() => { void this.openAlbumPermissionSettings(TRASH_PERMISSION); })
     }
@@ -1208,33 +1439,40 @@ struct Index {
   @Builder
   archivedBanner() {
     Row({ space: 12 }) {
-      Image($r('app.media.photosort_icon')).width(36).height(36).borderRadius(9)
+      Image($r('app.media.photosort_icon')).width(36).height(36).borderRadius(10)
         .draggable(false).accessibilityLevel('no')
-      Text('已归档 ' + this.archivedBannerCount + ' 张。 (ﾉ´ヮ`)ﾉ').layoutWeight(1)
-        .fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.main_text'))
+      Text('✓ 已归档 ' + this.archivedBannerCount + ' 张。 (ﾉ´ヮ`)ﾉ').layoutWeight(1)
+        .fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.success_text'))
       Button('×').width(44).height(44).fontSize(22).backgroundColor(Color.Transparent)
         .fontColor($r('app.color.main_text')).accessibilityText('关闭归档提示')
-        .onClick(() => { this.archivedBannerCount = 0; })
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+        .onClick(() => {
+          this.getUIContext().animateTo({ duration: 160, curve: Curve.EaseIn }, () => { this.archivedBannerCount = 0; });
+        })
     }
     .width('100%').constraintSize({ maxWidth: 720 })
     .padding({ left: 12, right: 4, top: 4, bottom: 4 })
-    .borderRadius(14).backgroundColor($r('app.color.summary'))
+    .borderRadius(18).backgroundColor($r('app.color.panel'))
+    .border({ width: 1, color: $r('app.color.outline') })
   }
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
         Column() {
-          Button('撤销上一次改组' + (this.regroupHistory.length > 0 ? ' · ' + this.regroupHistory.length : ''), { type: ButtonType.Normal }).height(44)
+          Button('↶  撤销上一次改组' + (this.regroupHistory.length > 0 ? ' · ' + this.regroupHistory.length : ''), { type: ButtonType.Normal }).height(44)
             .width('100%').constraintSize({ maxWidth: 688 }).margin({ top: 8, left: 16, right: 16 })
-            .borderRadius(14).border({ width: 1, color: $r('app.color.outline') })
-            .backgroundColor($r('app.color.summary')).fontColor($r('app.color.main_text'))
+            .borderRadius(22).border({ width: 1, color: this.regroupHistory.length > 0 ? $r('app.color.accent') : $r('app.color.outline') })
+            .backgroundColor($r('app.color.panel')).fontColor($r('app.color.main_text')).fontSize(15)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
             .enabled(this.regroupHistory.length > 0 && !this.busy && this.movingUri.length === 0)
             .onClick(() => { this.undoRegroup(); })
         }
         if (this.archivedBannerCount > 0) {
           Column() { this.archivedBanner() }
             .width('100%').padding({ left: 16, right: 16, top: 8, bottom: 6 })
+            .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -10 }))
+              .animation({ duration: 200, curve: Curve.FastOutSlowIn }))
         }
         List({ space: 8, scroller: this.listScroller }) {
           ListItem() { this.controls() }
@@ -1279,26 +1517,33 @@ struct Index {
                 .onSelect((_index, value) => { this.reclassifyChecked(value); })
             }
             Row({ space: 12 }) {
-              Button('取消').enabled(!this.busy).backgroundColor($r('app.color.summary'))
+              Button('取消').height(44).borderRadius(22).enabled(!this.busy).backgroundColor($r('app.color.summary'))
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
                 .fontColor($r('app.color.main_text')).onClick(() => { this.clearSelection(); })
-              Button('归档已选 · ' + this.checkedUris.length).layoutWeight(1)
+              Button('归档已选 · ' + this.checkedUris.length).height(44).borderRadius(22).layoutWeight(1)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
                 .enabled(!this.busy && this.checkedUris.length > 0).backgroundColor($r('app.color.accent'))
                 .fontColor($r('app.color.on_accent')).onClick(() => { this.openArchivePicker(); })
             }.width('100%')
           }
-          .width('100%').constraintSize({ maxWidth: 720 }).padding({ left: 16, right: 16, top: 10, bottom: 8 })
+          .width('100%').constraintSize({ maxWidth: 720 }).padding({ left: 16, right: 16, top: 12, bottom: 10 })
           .backgroundColor($r('app.color.panel'))
-          .border({ width: { top: 1 }, color: $r('app.color.outline') })
+          .borderRadius({ topLeft: 22, topRight: 22 })
+          .shadow({ radius: 20, color: $r('app.color.bar_shadow'), offsetY: -4 })
+          .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 24 }))
+            .animation({ duration: 200, curve: Curve.FastOutSlowIn }))
         } else if (this.trashCount() > 0 || this.groups.some(group => group.uris.length > 0)) {
           Column({ space: 8 }) {
             if (this.groups.some(group => group.name !== TRASH_CATEGORY && group.uris.length > 0)) {
               Row({ space: 8 }) {
-                Button(this.albumNames.length > 0 ? '刷新相册' : '读取已有相册').height(44).layoutWeight(1)
+                Button(this.albumNames.length > 0 ? '刷新相册' : '读取已有相册').height(44).borderRadius(22).layoutWeight(1)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
                   .enabled(!this.busy).backgroundColor($r('app.color.summary')).fontColor($r('app.color.main_text'))
                   .onClick(() => { void this.loadExistingAlbums(); })
                 if (this.mappedCount() > 0) {
-                  Button('批量移动 · ' + this.mappedCount()).height(44).layoutWeight(1)
-                    .enabled(!this.busy).backgroundColor($r('app.color.summary')).fontColor($r('app.color.main_text'))
+                  Button('批量移动 · ' + this.mappedCount()).height(44).borderRadius(22).layoutWeight(1)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+                    .enabled(!this.busy).backgroundColor($r('app.color.accent')).fontColor($r('app.color.on_accent'))
                     .onClick(() => { void this.archiveToExisting(true); })
                 }
               }.width('100%')
@@ -1306,17 +1551,35 @@ struct Index {
             }
             this.albumPermissionActions()
             if (this.trashCount() > 0) {
-              Button('移到最近删除 · ' + this.trashCount()).width('100%').height(44).enabled(!this.busy)
+              Button('移到最近删除 · ' + this.trashCount()).width('100%').height(44).borderRadius(22).enabled(!this.busy)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
                 .backgroundColor($r('app.color.danger_surface')).fontColor($r('app.color.danger_text'))
                 .onClick(() => { this.confirmTrash(); })
             }
           }
-          .width('100%').constraintSize({ maxWidth: 720 }).padding({ left: 16, right: 16, top: 10, bottom: 8 })
+          .width('100%').constraintSize({ maxWidth: 720 }).padding({ left: 16, right: 16, top: 12, bottom: 10 })
           .backgroundColor($r('app.color.panel'))
-          .border({ width: { top: 1 }, color: $r('app.color.outline') })
+          .borderRadius({ topLeft: 22, topRight: 22 })
+          .shadow({ radius: 20, color: $r('app.color.bar_shadow'), offsetY: -4 })
+          .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 24 }))
+            .animation({ duration: 200, curve: Curve.FastOutSlowIn }))
         }
     }
     .width('100%').height('100%').backgroundColor($r('app.color.canvas'))
+    if (this.archiving && this.moveDeleteNoticeCount === 0) {
+      Column({ space: 10 }) {
+        LoadingProgress().width(40).height(40).color($r('app.color.accent'))
+        Text(this.archiveStage).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.main_text'))
+        Text('已检查 ' + this.archiveDone + ' / ' + this.archiveTotal + ' 张 · 请稍候 (｡•ᴗ•｡)').fontSize(13)
+          .fontColor($r('app.color.secondary_text'))
+        Text('照片较大或包含动态视频时，复制与校验会花些时间。').fontSize(12)
+          .fontColor($r('app.color.secondary_text'))
+      }.padding(20).borderRadius(24).backgroundColor($r('app.color.panel'))
+        .border({ width: 1, color: $r('app.color.outline') }).width('88%').constraintSize({ maxWidth: 520 })
+        .align(Alignment.Center).shadow({ radius: 18, color: $r('app.color.bar_shadow') })
+        .transition(TransitionEffect.OPACITY.animation({ duration: 180 }))
+        .accessibilityText(this.archiveStage + '，已检查' + this.archiveDone + '张')
+    }
     if (this.moveDeleteNoticeCount > 0) {
       Stack({ alignContent: Alignment.Top }) {
       Row({ space: 12 }) {
@@ -1342,19 +1605,23 @@ struct Index {
       .border({ width: 2, color: $r('app.color.move_notice_border') })
       .shadow({ radius: 22, color: $r('app.color.move_notice_glow'), offsetY: 4 })
       .position({ x: '4%', y: 12 }).zIndex(10).hitTestBehavior(HitTestMode.None)
-      .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -16 })))
+      .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -16 }))
+        .animation({ duration: 180, curve: Curve.EaseOut }))
       .accessibilityGroup(true)
     }
     if (this.feedback.length > 0) {
-      Row({ space: 9 }) {
-        Image($r('app.media.photosort_icon')).width(26).height(26).borderRadius(8).draggable(false)
-          .accessibilityLevel('no')
+      Row({ space: 10 }) {
+        Image($r('app.media.photosort_icon')).width(28).height(28).borderRadius(9).draggable(false)
+          .border({ width: 1.5, color: '#66FFFFFF' }).accessibilityLevel('no')
         Text(this.feedback).fontSize(14).fontColor($r('app.color.on_accent')).maxLines(3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
       }
-      .padding({ left: 17, right: 17, top: 12, bottom: 12 }).borderRadius(18)
-      .constraintSize({ maxWidth: '88%' }).margin({ bottom: 74 }).backgroundColor($r('app.color.accent'))
+      .padding({ left: 12, right: 18, top: 11, bottom: 11 }).borderRadius(24)
+      .constraintSize({ maxWidth: '88%' }).margin({ bottom: 78 }).backgroundColor($r('app.color.accent'))
+      .shadow({ radius: 18, color: $r('app.color.accent_shadow'), offsetY: 6 })
       .hitTestBehavior(HitTestMode.None)
-      .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 12 })))
+      .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 14 }))
+        .combine(TransitionEffect.scale({ x: 0.96, y: 0.96 })))
     }
     }
     .width('100%').height('100%')

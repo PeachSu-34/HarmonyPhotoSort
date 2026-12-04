@@ -6,7 +6,7 @@
     },
     {
       "name": "canvas",
-      "value": "#F1F6F5"
+      "value": "#EEF5F2"
     },
     {
       "name": "panel",
@@ -79,6 +79,18 @@
     {
       "name": "move_notice_icon_glow",
       "value": "#C25AF5A3"
-    }
+    },
+    { "name": "hero_start", "value": "#D9F2E9" },
+    { "name": "hero_end", "value": "#E6EEFA" },
+    { "name": "icon_glow", "value": "#4000665B" },
+    { "name": "accent_shadow", "value": "#4D00665B" },
+    { "name": "bar_shadow", "value": "#1F0B3B33" },
+    { "name": "review_text", "value": "#9A6212" },
+    { "name": "review_surface", "value": "#FFF1D6" },
+    { "name": "step_idle", "value": "#D5E5DF" },
+    { "name": "feedback_card_start", "value": "#F2F8FF" },
+    { "name": "feedback_card_end", "value": "#EAF6F1" },
+    { "name": "feedback_border", "value": "#A9C9EC" },
+    { "name": "success_text", "value": "#0E7A55" }
   ]
 }

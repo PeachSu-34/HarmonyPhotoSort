@@ -247,7 +247,7 @@ export class ExistingAlbums {
   }
 
   async prepareMove(helper: photoAccessHelper.PhotoAccessHelper, album: photoAccessHelper.Album,
-    uris: string[], batchUris: string[], context?: common.UIAbilityContext): Promise<AlbumArchiveResult> {
+    uris: string[], batchUris: string[], context?: common.UIAbilityContext, onProcessed?: (count: number) => void): Promise<AlbumArchiveResult> {
     const result = new AlbumArchiveResult();
     if (album.albumType !== photoAccessHelper.AlbumType.USER ||
       album.albumSubtype !== photoAccessHelper.AlbumSubtype.USER_GENERIC) {
@@ -257,6 +257,7 @@ export class ExistingAlbums {
     const protectedAssets = new Set(batchUris.map(uri => assetIdentity(uri)));
     const trace: string[] = ['prepare target=' + album.albumUri];
     const uniqueUris = Array.from(new Set<string>(uris));
+    let processed = 0;
     for (const uri of uniqueUris) {
       let stage = '读取原图';
       try {
@@ -304,6 +305,9 @@ export class ExistingAlbums {
         result.issue = stage + '失败，原图已保留。' + (failure.message ?? '') +
           (failure.code !== undefined ? '（' + failure.code + '）' : '');
         trace.push('ERROR stage=' + stage + ' code=' + failure.code + ' message=' + failure.message);
+      } finally {
+        processed++;
+        onProcessed?.(processed);
       }
     }
     trace.push('verified=' + result.copiedAndVerified.size + ' issue=' + result.issue);
